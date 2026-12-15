@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.colonelpanic8.freefall</id>
+  <name>Freefall</name>
+  <summary>Unofficial desktop client for OpenAI Skydive</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="io.github.colonelpanic8">
+    <name>Ivan Malison</name>
+  </developer>
+  <description>
+    <p>
+      Freefall connects a Linux desktop directly to the Skydive WebRTC
+      protocol. It streams the screen as H.264 video and the microphone as
+      Opus audio, draws click-through ink annotations on the desktop, and
+      carries out keyboard, pointer and launcher actions.
+    </p>
+    <p>
+      It supports GNOME and KDE Plasma through the XDG desktop portals,
+      Hyprland, Sway and X11, and offers a floating control bar with voice
+      input. A signed-in Codex account with Skydive access is required to
+      start a session.
+    </p>
+  </description>
+  <launchable type="desktop-id">freefall.desktop</launchable>
+  <url type="homepage">https://github.com/colonelpanic8/freefall</url>
+  <url type="bugtracker">https://github.com/colonelpanic8/freefall/issues</url>
+  <categories>
+    <category>Utility</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+</component>

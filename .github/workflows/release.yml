@@ -78,7 +78,8 @@ jobs:
     name: Build and package Linux x86_64
     needs: metadata
     if: needs.metadata.outputs.build == 'true'
-    runs-on: ubuntu-24.04
+    # The oldest supported runner keeps the required glibc low for every package.
+    runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -157,8 +158,9 @@ jobs:
           rpm -qip "dist/freefall-${VERSION}-1.x86_64.rpm"
 
           # Build single-file AppImage (no FUSE required via --appimage-extract-and-run)
-          ./packaging/build-appimage.sh "${BIN_DIR}" "dist/${ARCHIVE_NAME}.AppImage"
-          "dist/${ARCHIVE_NAME}.AppImage" --appimage-extract-and-run --help >/dev/null
+          APPIMAGE_NAME="Freefall-${VERSION}-x86_64.AppImage"
+          ./packaging/build-appimage.sh "${BIN_DIR}" "dist/${APPIMAGE_NAME}"
+          "dist/${APPIMAGE_NAME}" --appimage-extract-and-run --help >/dev/null
 
           # Render ready-to-push AUR PKGBUILD and .SRCINFO pinned to this release tarball
           TARBALL_SHA="$(sha256sum "dist/${ARCHIVE_NAME}.tar.gz" | awk '{print $1}')"
@@ -171,7 +173,7 @@ jobs:
               "${ARCHIVE_NAME}.tar.gz" \
               "freefall_${VERSION}_amd64.deb" \
               "freefall-${VERSION}-1.x86_64.rpm" \
-              "${ARCHIVE_NAME}.AppImage" \
+              "${APPIMAGE_NAME}" \
               "freefall-${TAG}-aur.tar.gz" > SHA256SUMS
           )
           cat dist/SHA256SUMS
@@ -184,7 +186,7 @@ jobs:
             dist/freefall-${{ needs.metadata.outputs.tag }}-linux-x86_64.tar.gz
             dist/freefall_${{ needs.metadata.outputs.version }}_amd64.deb
             dist/freefall-${{ needs.metadata.outputs.version }}-1.x86_64.rpm
-            dist/freefall-${{ needs.metadata.outputs.tag }}-linux-x86_64.AppImage
+            dist/Freefall-${{ needs.metadata.outputs.version }}-x86_64.AppImage
             dist/freefall-${{ needs.metadata.outputs.tag }}-aur.tar.gz
             dist/SHA256SUMS
           if-no-files-found: error
@@ -285,6 +287,6 @@ jobs:
             "freefall-${TAG}-linux-x86_64.tar.gz" \
             "freefall_${VERSION}_amd64.deb" \
             "freefall-${VERSION}-1.x86_64.rpm" \
-            "freefall-${TAG}-linux-x86_64.AppImage" \
+            "Freefall-${VERSION}-x86_64.AppImage" \
             "freefall-${TAG}-windows-x86_64.zip" \
             "freefall-${TAG}-aur.tar.gz" SHA256SUMS

@@ -1,9 +1,4 @@
-<h1>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="src/brand/wordmark-dark.svg">
-    <img src="src/brand/wordmark.svg" width="234" alt="Freefall">
-  </picture>
-</h1>
+# <picture><source media="(prefers-color-scheme: dark)" srcset="src/brand/wordmark-dark.svg"><img src="src/brand/wordmark.svg" width="234" alt="Freefall"></picture>
 
 [![CI](https://github.com/colonelpanic8/freefall/actions/workflows/ci.yml/badge.svg)](https://github.com/colonelpanic8/freefall/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -110,8 +105,8 @@ Download the package for your `x86_64` system from the [latest GitHub Release](h
   ```
 - **Single-file AppImage**:
   ```sh
-  chmod +x freefall-*-linux-x86_64.AppImage
-  ./freefall-*-linux-x86_64.AppImage --mode linux --bar
+  chmod +x Freefall-*-x86_64.AppImage
+  ./Freefall-*-x86_64.AppImage --mode linux --bar
   ```
 - **Arch Linux (AUR `freefall-bin`)**. The `freefall-*-aur.tar.gz` archive contains a `PKGBUILD` and `.SRCINFO` targeting the release tarball.
 - **Nix Flake**:

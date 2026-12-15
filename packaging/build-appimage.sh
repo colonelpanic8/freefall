@@ -17,24 +17,55 @@ for bin in freefall freefall-rtc freefall-wayland; do
 done
 
 # Bundle libopus if available so freefall-rtc runs even without distro opus installed.
-# Leave libc, libpipewire, libgbm, libxcb, libxkbcommon, and GL/EGL to the host so
-# PipeWire SPA plugins and host Mesa/NVIDIA GPU drivers work across distributions.
+# Leave libc, libgbm, libxcb, and GL/EGL to the host so host Mesa/NVIDIA GPU
+# drivers work across distributions.
 OPUS_PATH="$(ldd "${BIN_DIR}/freefall-rtc" | awk '/libopus\.so/ {print $3; exit}')"
 if [[ -n "${OPUS_PATH}" && -r "${OPUS_PATH}" ]]; then
   cp -L "${OPUS_PATH}" "${APPDIR}/usr/lib/libopus.so.0"
 fi
+
+# AppRun prefers the host's libpipewire (it must match the host's SPA plugins)
+# and libxkbcommon, and only falls back to these copies when the host lacks
+# them, so the control bar still starts on X11 systems without PipeWire.
+for lib in libpipewire-0.3.so.0 libxkbcommon.so.0; do
+  LIB_PATH="$(ldd "${BIN_DIR}/freefall" | awk -v lib="${lib}" '$1 == lib {print $3; exit}')"
+  if [[ -z "${LIB_PATH}" || ! -r "${LIB_PATH}" ]]; then
+    echo "${lib} not found for ${BIN_DIR}/freefall" >&2
+    exit 1
+  fi
+  mkdir -p "${APPDIR}/usr/lib/fallback/${lib}"
+  cp -L "${LIB_PATH}" "${APPDIR}/usr/lib/fallback/${lib}/${lib}"
+done
 
 install -m 0644 "${REPO_ROOT}/packaging/freefall.desktop" "${APPDIR}/freefall.desktop"
 install -m 0644 "${REPO_ROOT}/packaging/freefall.desktop" "${APPDIR}/usr/share/applications/freefall.desktop"
 install -m 0644 "${REPO_ROOT}/packaging/freefall.png" "${APPDIR}/freefall.png"
 install -m 0644 "${REPO_ROOT}/packaging/freefall.png" "${APPDIR}/.DirIcon"
 install -m 0644 "${REPO_ROOT}/packaging/freefall.svg" "${APPDIR}/usr/share/icons/hicolor/scalable/apps/freefall.svg"
+install -D -m 0644 "${REPO_ROOT}/packaging/io.github.colonelpanic8.freefall.metainfo.xml" \
+  "${APPDIR}/usr/share/metainfo/io.github.colonelpanic8.freefall.metainfo.xml"
 
 cat > "${APPDIR}/AppRun" <<'EOF'
 #!/usr/bin/env sh
 HERE="$(dirname "$(readlink -f "$0")")"
+host_has_lib() {
+  for ldconfig in ldconfig /sbin/ldconfig /usr/sbin/ldconfig; do
+    if "${ldconfig}" -p 2>/dev/null | grep -q "/$1\$"; then
+      return 0
+    fi
+  done
+  for dir in /usr/lib/x86_64-linux-gnu /lib/x86_64-linux-gnu /usr/lib64 /lib64 /usr/lib /lib; do
+    [ -e "${dir}/$1" ] && return 0
+  done
+  return 1
+}
+LIBS="${HERE}/usr/lib"
+for dir in "${HERE}"/usr/lib/fallback/*; do
+  [ -d "${dir}" ] || continue
+  host_has_lib "$(basename "${dir}")" || LIBS="${LIBS}:${dir}"
+done
 export PATH="${HERE}/usr/bin:${PATH}"
-export LD_LIBRARY_PATH="${HERE}/usr/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+export LD_LIBRARY_PATH="${LIBS}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 exec "${HERE}/usr/bin/freefall" "$@"
 EOF
 chmod -R a+rX "${APPDIR}"
