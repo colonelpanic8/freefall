@@ -94,7 +94,9 @@ jobs:
             pkg-config \
             libclang-dev \
             libopus-dev \
-            libpipewire-0.3-dev \
+            libdbus-1-dev \
+            meson \
+            ninja-build \
             libwayland-dev \
             libxkbcommon-dev \
             libxcb1-dev \
@@ -107,6 +109,30 @@ jobs:
             libxi-dev \
             libxrandr-dev \
             rpm
+
+      # The pipewire crates need newer headers than Ubuntu 22.04 ships. Freefall
+      # only calls functions that 0.3.48 already provides, so the binaries still
+      # run against older host libraries.
+      - name: Build PipeWire headers and library
+        env:
+          PIPEWIRE_VERSION: "1.0.5"
+          PIPEWIRE_SHA256: c5a5de26d684a1a84060ad7b6131654fb2835e03fccad85059be92f8e3ffe993
+          PREFIX: ${{ runner.temp }}/pipewire
+        run: |
+          SRC="${RUNNER_TEMP}/pipewire-src"
+          mkdir -p "${SRC}"
+          curl -fsSL -o "${SRC}.tar.gz" \
+            "https://gitlab.freedesktop.org/pipewire/pipewire/-/archive/${PIPEWIRE_VERSION}/pipewire-${PIPEWIRE_VERSION}.tar.gz"
+          echo "${PIPEWIRE_SHA256}  ${SRC}.tar.gz" | sha256sum -c -
+          tar -C "${SRC}" --strip-components=1 -xzf "${SRC}.tar.gz"
+          meson setup "${SRC}/build" "${SRC}" --prefix="${PREFIX}" --libdir=lib \
+            --auto-features=disabled -Dsession-managers=[] \
+            -Dexamples=disabled -Dtests=disabled -Dinstalled_tests=disabled \
+            -Dflatpak=disabled -Dpipewire-jack=disabled -Dpipewire-v4l2=disabled \
+            -Dsystemd-user-service=disabled
+          ninja -C "${SRC}/build" install
+          echo "PKG_CONFIG_PATH=${PREFIX}/lib/pkgconfig" >> "${GITHUB_ENV}"
+          echo "LD_LIBRARY_PATH=${PREFIX}/lib" >> "${GITHUB_ENV}"
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
