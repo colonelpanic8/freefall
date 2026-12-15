@@ -99,6 +99,8 @@ jobs:
             ninja-build \
             libwayland-dev \
             libxkbcommon-dev \
+            libxkbcommon-x11-0 \
+            libxcb-xkb1 \
             libxcb1-dev \
             libegl-dev \
             libgbm-dev \

@@ -25,10 +25,14 @@ if [[ -n "${OPUS_PATH}" && -r "${OPUS_PATH}" ]]; then
 fi
 
 # AppRun prefers the host's libpipewire (it must match the host's SPA plugins)
-# and libxkbcommon, and only falls back to these copies when the host lacks
-# them, so the control bar still starts on X11 systems without PipeWire.
-for lib in libpipewire-0.3.so.0 libxkbcommon.so.0; do
+# and xkbcommon libraries, and only falls back to these copies when the host
+# lacks them, so the control bar still starts on X11 systems without PipeWire.
+# winit loads libxkbcommon-x11 at runtime, so ldd does not list it.
+for lib in libpipewire-0.3.so.0 libxkbcommon.so.0 libxkbcommon-x11.so.0 libxcb-xkb.so.1; do
   LIB_PATH="$(ldd "${BIN_DIR}/freefall" | awk -v lib="${lib}" '$1 == lib {print $3; exit}')"
+  if [[ -z "${LIB_PATH}" ]]; then
+    LIB_PATH="$(/sbin/ldconfig -p | awk -v lib="${lib}" '$1 == lib {print $NF; exit}')"
+  fi
   if [[ -z "${LIB_PATH}" || ! -r "${LIB_PATH}" ]]; then
     echo "${lib} not found for ${BIN_DIR}/freefall" >&2
     exit 1
@@ -54,8 +58,8 @@ host_has_lib() {
       return 0
     fi
   done
-  for dir in /usr/lib/x86_64-linux-gnu /lib/x86_64-linux-gnu /usr/lib64 /lib64 /usr/lib /lib; do
-    [ -e "${dir}/$1" ] && return 0
+  for libdir in /usr/lib/x86_64-linux-gnu /lib/x86_64-linux-gnu /usr/lib64 /lib64 /usr/lib /lib; do
+    [ -e "${libdir}/$1" ] && return 0
   done
   return 1
 }
