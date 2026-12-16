@@ -449,6 +449,9 @@ instructions = "Keep track of milestones. Check the screen before declaring succ
   ```sh
   freefall --probe
   ```
+- **Linux Codex profiles** are optional under **Settings → Account**. **System account** retains the normal sign-in flow. Choose **+ Add account**, name it and use **Copy command** to sign in from a terminal. Switch with **Use** while disconnected. The selection applies to future sessions including wake-word starts. Override once with `--account Work` or `--account system`. A missing or expired profile login stops the connection.
+  - Each profile gets a private `CODEX_HOME` under `$XDG_DATA_HOME/freefall/accounts/` (default `~/.local/share/freefall/accounts/`). **Sign out** clears its login. **Remove** deletes its entire local home after confirmation. The CLI runs with your normal user privileges.
+  - For profile logins, choose a trusted absolute CLI path, `codex` on your PATH, or the managed [Codex CLI 0.178.0](https://github.com/openai/codex/releases/tag/rust-v0.178.0) on Linux x86-64 or arm64. The managed option downloads a shared executable during terminal login and verifies its pinned SHA-256 digest.
 - **Authentication (`--login` & in-bar Sign in):** Sign in natively with ChatGPT OAuth (browser PKCE with automatic device-code fallback) directly from `--bar` (**Sign in** / **Settings → Account**) or `freefall --login` without needing the `codex` CLI. Tokens are saved privately (`0600`) and refresh automatically. Signaling resolves credentials from `FREEFALL_ACCESS_TOKEN`, Freefall's stored sign-in, `$CODEX_HOME/auth.json` / `~/.codex/auth.json`, or a `codex app-server` fallback. Neither `freefall-rtc` nor the Chrome UI ever receives the OAuth token.
 - **Session traces (`--trace`):** Appends timestamped events, command results, and audio stats to a mode-`0600` JSONL file (keep private). See [docs/protocol.md](docs/protocol.md) for wire protocol and transport details.
 

@@ -1,7 +1,6 @@
 use anyhow::Result;
 use clap::Parser;
 use freefall::{
-    auth,
     backend::Backend,
     options::{Options, Transport},
     protocol::{self, Trace},
@@ -10,13 +9,16 @@ use std::process::ExitCode;
 
 async fn run_async(opts: Options) -> Result<()> {
     if opts.login {
-        return auth::login().await;
+        #[cfg(target_os = "linux")]
+        return freefall::accounts::login(opts.account_name()).await;
+        #[cfg(not(target_os = "linux"))]
+        return freefall::auth::login().await;
     }
     if opts.install_gnome_extension {
         return freefall::gnome_overlay::install_extension().await;
     }
     if opts.probe {
-        return protocol::probe().await;
+        return protocol::probe_account(opts.account_name()).await;
     }
     if opts.demo {
         return freefall::demo::run(&opts).await;

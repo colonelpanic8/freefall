@@ -224,6 +224,10 @@ pub struct Options {
     /// Check local tools, display session, and account access without starting a session.
     #[arg(long, visible_alias = "doctor")]
     pub probe: bool,
+    /// Use a Linux Codex profile by name or ID. "system" selects the normal sign-in flow.
+    #[cfg(target_os = "linux")]
+    #[arg(long, value_name = "NAME")]
+    pub account: Option<String>,
     /// Sign in with ChatGPT (browser OAuth or device code) and verify credentials without starting a session.
     #[arg(long, conflicts_with_all = ["probe", "demo", "bar", "install_gnome_extension"])]
     pub login: bool,
@@ -414,6 +418,22 @@ pub struct Options {
 }
 
 impl Options {
+    pub fn account_name(&self) -> Option<&str> {
+        #[cfg(target_os = "linux")]
+        {
+            self.account.as_deref()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
+    }
+
+    pub(crate) fn using_profile(&self) -> bool {
+        self.account_name()
+            .is_some_and(|id| !id.eq_ignore_ascii_case("system"))
+    }
+
     fn native_audio_ok(&self) -> bool {
         self.transport() == Transport::Rust && self.audio_input.is_none()
     }

@@ -682,7 +682,11 @@ fn auth_json_path(codex_home: Option<&Path>, home: Option<&Path>) -> Option<Path
         })
 }
 
-fn parse_auth_json(contents: &str, path: &Path, source: AuthSource) -> Result<Credentials> {
+pub(crate) fn parse_auth_json(
+    contents: &str,
+    path: &Path,
+    source: AuthSource,
+) -> Result<Credentials> {
     let (creds, _) = parse_auth_json_with_summary(contents, path, source, unix_now_secs())?;
     Ok(creds)
 }
@@ -730,6 +734,15 @@ fn parse_auth_json_with_summary(
 /// 4. `codex app-server --stdio` JSON-RPC (`initialize` -> `account/read`) fallback
 pub async fn resolve() -> Result<Credentials> {
     resolve_with(&ResolveEnv::from_process()).await
+}
+
+/// A named profile must never fall through to ambient or native credentials.
+pub(crate) async fn resolve_for(_profile: Option<&str>) -> Result<Credentials> {
+    #[cfg(target_os = "linux")]
+    if let Some(creds) = crate::accounts::selected_credentials(_profile)? {
+        return Ok(creds);
+    }
+    resolve().await
 }
 
 /// Inspect current authentication status without triggering network token refresh.

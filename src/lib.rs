@@ -1,4 +1,6 @@
 //! Shared session and desktop support for freefall.
+#[cfg(target_os = "linux")]
+pub mod accounts;
 mod actions;
 pub mod audio_devices;
 pub mod audio_recovery;

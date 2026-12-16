@@ -431,6 +431,14 @@ mod tests {
         let (tx, mut actions) = mpsc::unbounded_channel();
         let mut app = BarApp::new(
             opts,
+            #[cfg(target_os = "linux")]
+            accounts::Panel::from_store(
+                crate::accounts::Accounts::open(
+                    dir.path().join("accounts.json"),
+                    dir.path().join("profile-data"),
+                )?,
+                None,
+            )?,
             logo.clone(),
             logo.clone(),
             logo,

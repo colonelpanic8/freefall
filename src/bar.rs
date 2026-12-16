@@ -1,6 +1,9 @@
 //! Native floating desktop control bar (`--bar`) driven by `eframe` / `egui`.
 //! Drives Freefall's native Rust WebRTC pipeline and desktop click-through overlay
 //! directly, without requiring Chrome.
+#[cfg(target_os = "linux")]
+mod accounts;
+
 use std::{
     collections::VecDeque,
     io::Write,
@@ -556,6 +559,8 @@ pub enum BarAction {
     CancelSignIn,
     SignOut,
     RefreshAuth,
+    #[cfg(target_os = "linux")]
+    SelectProfile(String),
     Shutdown,
 }
 
@@ -1716,7 +1721,9 @@ impl BarState {
     }
 
     pub fn needs_sign_in(&self) -> bool {
-        self.auth_status.is_signed_out() || self.auth_status.summary().is_some_and(|s| s.expired)
+        !self.base_opts.using_profile()
+            && (self.auth_status.is_signed_out()
+                || self.auth_status.summary().is_some_and(|s| s.expired))
     }
 
     pub fn start_sign_in(&mut self, method: SignInMethod) -> BarAction {
@@ -1799,6 +1806,17 @@ impl BarState {
     }
 
     pub fn connect_action(&mut self) -> Option<BarAction> {
+        #[cfg(target_os = "linux")]
+        if self.base_opts.using_profile()
+            && let Err(err) = crate::accounts::selected_credentials(self.base_opts.account_name())
+        {
+            self.status_line = err.to_string();
+            self.status_tone = Tone::Warning;
+            self.settings.tab = SettingsTab::Account;
+            self.expanded = true;
+            self.pane = Some(BarPane::Settings);
+            return None;
+        }
         if self.is_active() {
             return None;
         }
@@ -2182,6 +2200,9 @@ impl BarState {
                 self.push_log(LogKind::Error, msg);
             }
             BarEvent::AuthStatus(status) => {
+                if self.base_opts.using_profile() {
+                    return None;
+                }
                 let signed_out = status.is_signed_out();
                 let expired = status.summary().is_some_and(|s| s.expired);
                 self.auth_status = status;
@@ -2396,6 +2417,19 @@ fn start_session(
     repaint: &Arc<Mutex<Option<egui::Context>>>,
     state_notify: &mpsc::UnboundedSender<ConnectionState>,
 ) -> Option<ActiveSession> {
+    #[cfg(target_os = "linux")]
+    if session_opts.using_profile()
+        && let Err(err) = crate::accounts::selected_credentials(session_opts.account_name())
+    {
+        emit_session(events, repaint, SessionEvent::Log(err.to_string()));
+        emit_session(
+            events,
+            repaint,
+            SessionEvent::State(ConnectionState::Disconnected),
+        );
+        let _ = state_notify.send(ConnectionState::Disconnected);
+        return None;
+    }
     #[cfg(not(windows))]
     if (session_opts.mic() || session_opts.system_audio())
         && crate::options::executable("pacat").is_none()
@@ -2508,12 +2542,17 @@ async fn stop_sign_in(active: &mut Option<ActiveSignIn>) {
 }
 
 fn spawn_auth_probe(
+    opts: &Options,
     events: &mpsc::UnboundedSender<BarEvent>,
     repaint: &Arc<Mutex<Option<egui::Context>>>,
 ) -> tokio::task::JoinHandle<()> {
     let events = events.clone();
     let repaint = repaint.clone();
+    let native = !opts.using_profile();
     tokio::spawn(async move {
+        if !native {
+            return;
+        }
         let status = auth::inspect_status().await;
         emit(&events, &repaint, BarEvent::AuthStatus(status));
     })
@@ -2531,7 +2570,7 @@ fn spawn_driver(
         let mut active: Option<ActiveSession> = None;
         let mut active_sign_in: Option<ActiveSignIn> = None;
         let mut auth_probe: Option<tokio::task::JoinHandle<()>> =
-            Some(spawn_auth_probe(&events, &repaint));
+            Some(spawn_auth_probe(&base_opts, &events, &repaint));
         let mut preview: Option<PreviewOverlay> = None;
         let mut wake_cfg = base_opts.wake_config();
         let mut wake: Option<WakeHandle> = None;
@@ -2601,7 +2640,7 @@ fn spawn_driver(
                                 if let Some(probe) = auth_probe.take() {
                                     probe.abort();
                                 }
-                                auth_probe = Some(spawn_auth_probe(&events, &repaint));
+                                auth_probe = Some(spawn_auth_probe(&base_opts, &events, &repaint));
                             }
                             ConnectionState::Connecting => {
                                 if let Some(w) = &wake {
@@ -3129,13 +3168,20 @@ fn spawn_driver(
                             clear_preview(&mut preview).await;
                             emit_session(&events, &repaint, SessionEvent::Cleared);
                         }
+                        #[cfg(target_os = "linux")]
+                        BarAction::SelectProfile(id) => {
+                            base_opts.account = Some(id);
+                            if let Some(probe) = auth_probe.take() { probe.abort(); }
+                            auth_probe = Some(spawn_auth_probe(&base_opts, &events, &repaint));
+                        }
                         BarAction::RunDiagnostics => {
+                            let profile = base_opts.account_name().map(str::to_owned);
                             let wake_model_dir = base_opts.wake_config().model_dir;
                             let events = events.clone();
                             let repaint = repaint.clone();
                             tokio::spawn(async move {
-                                let report = crate::protocol::probe_report_with_model_dir(
-                                    wake_model_dir.as_deref(),
+                                let report = crate::protocol::probe_report_for(
+                                    wake_model_dir.as_deref(), profile.as_deref(),
                                 )
                                 .await;
                                 emit(
@@ -3220,13 +3266,13 @@ fn spawn_driver(
                             if let Some(probe) = auth_probe.take() {
                                 probe.abort();
                             }
-                            auth_probe = Some(spawn_auth_probe(&events, &repaint));
+                            auth_probe = Some(spawn_auth_probe(&base_opts, &events, &repaint));
                         }
                         BarAction::RefreshAuth => {
                             if let Some(probe) = auth_probe.take() {
                                 probe.abort();
                             }
-                            auth_probe = Some(spawn_auth_probe(&events, &repaint));
+                            auth_probe = Some(spawn_auth_probe(&base_opts, &events, &repaint));
                         }
                         BarAction::Shutdown => {
                             if let Some(probe) = auth_probe.take() {
@@ -3257,6 +3303,8 @@ fn spawn_driver(
 }
 
 struct BarApp {
+    #[cfg(target_os = "linux")]
+    profiles: accounts::Panel,
     state: BarState,
     palette: Palette,
     wordmark_light: egui::TextureHandle,
@@ -3280,6 +3328,7 @@ impl BarApp {
     #[allow(clippy::too_many_arguments)]
     fn new(
         opts: Options,
+        #[cfg(target_os = "linux")] profiles: accounts::Panel,
         wordmark_light: egui::TextureHandle,
         wordmark_dark: egui::TextureHandle,
         mark: egui::TextureHandle,
@@ -3302,6 +3351,8 @@ impl BarApp {
         Self {
             palette,
             state,
+            #[cfg(target_os = "linux")]
+            profiles,
             wordmark_light,
             wordmark_dark,
             mark,
@@ -3730,6 +3781,30 @@ impl BarApp {
 
     fn auth_badge_ui(&mut self, ui: &mut egui::Ui) -> Option<f32> {
         let p = self.palette;
+        #[cfg(target_os = "linux")]
+        if self.state.base_opts.using_profile() {
+            let tint = if self.profiles.ready() {
+                p.ghost_tint()
+            } else {
+                p.warning_tint()
+            };
+            let resp = button(
+                ui,
+                &self.profiles.label(),
+                tint,
+                Lead::Dot {
+                    filled: self.profiles.ready(),
+                },
+                true,
+                ButtonSpec::GHOST,
+            )
+            .on_hover_text("Manage Codex profiles in Account settings");
+            if resp.clicked() {
+                self.state.settings.tab = SettingsTab::Account;
+                self.set_pane(ui.ctx(), Some(BarPane::Settings));
+            }
+            return Some(resp.rect.left());
+        }
         let (label, tint, lead, hint) = match &self.state.auth_status {
             AuthStatus::SignedIn(summary) if summary.expired => (
                 "Sign-in expired".to_owned(),
@@ -5174,6 +5249,27 @@ impl BarApp {
 
     fn settings_account_tab(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let in_progress = self.state.sign_in.is_in_progress();
+        #[cfg(target_os = "linux")]
+        {
+            self.profiles.show(
+                ui,
+                *p,
+                self.state.is_active() || in_progress || self.state.diagnostics.running,
+            );
+            if self.state.base_opts.account_name() != Some(self.profiles.selected()) {
+                let id = self.profiles.selected().to_owned();
+                self.state.base_opts.account = Some(id.clone());
+                self.state.auth_status = AuthStatus::Unknown;
+                self.state.sign_in = SignInUiState::Idle;
+                self.state.status_line.clear();
+                self.state.diagnostics = DiagnosticsState::default();
+                self.dispatch(BarAction::SelectProfile(id));
+            }
+            if self.state.base_opts.using_profile() {
+                return;
+            }
+            ui.add_space(6.0);
+        }
         let status = self.state.auth_status.clone();
 
         Frame::new()
@@ -6763,6 +6859,12 @@ impl eframe::App for BarApp {
             }
         }
         self.drain_events(ctx);
+        #[cfg(target_os = "linux")]
+        {
+            self.profiles.open = self.state.pane == Some(BarPane::Settings)
+                && self.state.settings.tab == SettingsTab::Account;
+            self.profiles.poll(ctx);
+        }
 
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
             match self.state.close_behavior(self.tray.is_available()) {
@@ -6941,6 +7043,13 @@ pub fn run(opts: Options, runtime: Handle) -> Result<()> {
         }
     };
 
+    #[cfg(target_os = "linux")]
+    let (opts, profiles) = {
+        let mut opts = opts;
+        let panel = accounts::Panel::load(opts.account_name())?;
+        opts.account = Some(panel.selected().to_owned());
+        (opts, panel)
+    };
     let icon = eframe::icon_data::from_png_bytes(brand::ICON)?;
     let wordmark_light = load_wordmark(BarTheme::Light)?;
     let wordmark_dark = load_wordmark(BarTheme::Dark)?;
@@ -7047,6 +7156,8 @@ pub fn run(opts: Options, runtime: Handle) -> Result<()> {
             );
             Ok(Box::new(BarApp::new(
                 opts,
+                #[cfg(target_os = "linux")]
+                profiles,
                 wordmark_light,
                 wordmark_dark,
                 mark,
