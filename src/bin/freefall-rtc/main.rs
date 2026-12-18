@@ -51,7 +51,7 @@ fn has_tcp_ice_candidate(sdp: &str) -> bool {
     sdp.lines().any(|line| {
         line.trim()
             .strip_prefix("a=candidate:")
-            .and_then(|candidate| candidate.split_whitespace().nth(1))
+            .and_then(|candidate| candidate.split_whitespace().nth(2))
             .is_some_and(|protocol| protocol.eq_ignore_ascii_case("tcp"))
     })
 }
@@ -338,10 +338,10 @@ async fn run(
         .await
         .context("missing local offer")?;
     let local_tcp = has_tcp_ice_candidate(&offer.sdp);
+    send(json!({"kind":"offer","sdp":offer.sdp}));
     if !local_tcp {
         log("[RTC] Local ICE candidates are UDP-only; this webrtc-rs 0.17.x build does not support ICE-TCP.");
     }
-    send(json!({"kind":"offer","sdp":offer.sdp}));
     let mut reader = io::stdin().lock();
     let answer: Value =
         serde_json::from_slice(&read_message(&mut reader)?.context("missing answer")?)?;
