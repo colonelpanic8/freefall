@@ -44,6 +44,18 @@ fn log(message: impl AsRef<str>) {
     send(json!({"kind":"log", "message":message.as_ref()}));
 }
 
+// webrtc-rs 0.17.x gathers UDP ICE candidates but does not implement ICE-TCP.
+// Keep this check on the SDP itself so diagnostics reflect the candidates that
+// were actually negotiated, rather than assumptions about the host firewall.
+fn has_tcp_ice_candidate(sdp: &str) -> bool {
+    sdp.lines().any(|line| {
+        line.trim()
+            .strip_prefix("a=candidate:")
+            .and_then(|candidate| candidate.split_whitespace().nth(1))
+            .is_some_and(|protocol| protocol.eq_ignore_ascii_case("tcp"))
+    })
+}
+
 fn read_message(reader: &mut impl Read) -> Result<Option<Vec<u8>>> {
     let mut header = [0; 4];
     if reader.read(&mut header[..1])? == 0 {
@@ -325,12 +337,19 @@ async fn run(
         .local_description()
         .await
         .context("missing local offer")?;
+    let local_tcp = has_tcp_ice_candidate(&offer.sdp);
+    if !local_tcp {
+        log("[RTC] Local ICE candidates are UDP-only; this webrtc-rs 0.17.x build does not support ICE-TCP.");
+    }
     send(json!({"kind":"offer","sdp":offer.sdp}));
     let mut reader = io::stdin().lock();
     let answer: Value =
         serde_json::from_slice(&read_message(&mut reader)?.context("missing answer")?)?;
     let sdp = answer["sdp"].as_str().context("expected SDP answer")?;
     let answer = RTCSessionDescription::answer(sdp.to_string())?;
+    if !local_tcp && has_tcp_ice_candidate(sdp) {
+        log("[RTC] Remote SDP contains TCP ICE candidates, but the local offer has none; a TCP candidate pair cannot be formed. UDP candidates remain available if the network permits them.");
+    }
     #[cfg(any(target_os = "linux", windows))]
     let audio = match sound.negotiate(audio, &answer) {
         Ok(tracks) => tracks,
@@ -507,6 +526,17 @@ mod tests {
             Ok(())
         })
         .await?
+    }
+
+    #[test]
+    fn detects_tcp_ice_candidates_without_matching_candidate_text() {
+        assert!(has_tcp_ice_candidate(
+            "a=candidate:1 1 tcp 2122260223 192.0.2.1 9 typ host tcptype passive"
+        ));
+        assert!(!has_tcp_ice_candidate(
+            "a=candidate:1 1 udp 2122260223 192.0.2.1 5000 typ host"
+        ));
+        assert!(!has_tcp_ice_candidate("a=ice-options:trickle"));
     }
 
     fn framed(payload: &[u8]) -> Vec<u8> {
