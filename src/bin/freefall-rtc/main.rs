@@ -3,6 +3,7 @@
 //! per line. The parent owns signaling and input.
 
 mod audio;
+mod http_proxy;
 
 use std::io::{self, Read, Write};
 use std::sync::{
@@ -308,6 +309,7 @@ async fn run(
     opus: RTCRtpCodecCapability,
     h264: RTCRtpCodecCapability,
     sound: &mut audio::Audio,
+    proxy: Option<std::net::SocketAddrV4>,
 ) -> Result<()> {
     let audio = sound.add_tracks(pc, opus).await?;
     let video = add_track(pc, h264, "screen", RTCRtpTransceiverDirection::Sendonly).await?;
@@ -368,14 +370,31 @@ async fn run(
         .local_description()
         .await
         .context("missing local offer")?;
-    send(json!({"kind":"offer","sdp":offer.sdp}));
+    let (wire_offer, tunnel) = if let Some(proxy) = proxy {
+        let (wire, port) = http_proxy::active_offer(&offer.sdp)?;
+        (wire, Some((proxy, port)))
+    } else {
+        (offer.sdp, None)
+    };
+    send(json!({"kind":"offer","sdp":wire_offer}));
     offer_sent.store(true, Ordering::Release);
     let mut reader = io::stdin().lock();
     let answer: Value =
         serde_json::from_slice(&read_message(&mut reader)?.context("missing answer")?)?;
     let sdp = answer["sdp"].as_str().context("expected SDP answer")?;
     ice.lock().unwrap().record_remote_sdp(sdp);
-    let answer = RTCSessionDescription::answer(sdp.to_string())?;
+    let (sdp, _relay) = if let Some((proxy, port)) = tunnel {
+        match http_proxy::start(proxy, port, sdp).await {
+            Ok((local_sdp, job)) => (local_sdp, Some(job)),
+            Err(e) => {
+                send(json!({"kind":"fatal","message":format!("RTC proxy: {e:#}")}));
+                return Ok(());
+            }
+        }
+    } else {
+        (sdp.to_owned(), None)
+    };
+    let answer = RTCSessionDescription::answer(sdp)?;
     #[cfg(any(target_os = "linux", windows))]
     let audio = match sound.negotiate(audio, &answer) {
         Ok(tracks) => tracks,
@@ -499,10 +518,12 @@ async fn main() -> Result<()> {
     let config = read_message(&mut io::stdin().lock())?.context("missing config")?;
     let options: audio::Options = serde_json::from_slice(&config)?;
     let mut sound = audio::Audio::open(&options)?;
-    let (api, opus, h264) = rtc_api(SettingEngine::default())?;
+    let mut settings = SettingEngine::default();
+    let proxy = http_proxy::configure(&mut settings)?;
+    let (api, opus, h264) = rtc_api(settings)?;
     let pc = api.new_peer_connection(Default::default()).await?;
     sound.receive(&pc);
-    let result = run(&pc, opus, h264, &mut sound).await;
+    let result = run(&pc, opus, h264, &mut sound, proxy).await;
     sound.finish().await?;
     pc.close().await?;
     result
