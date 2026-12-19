@@ -53,7 +53,15 @@ const STATUS_APP_SERVER_TIMEOUT: Duration = Duration::from_secs(2);
 const BROWSER_LOGIN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const DEVICE_APPROVAL_WINDOW_SECS: u64 = 15 * 60;
 const REFRESH_MARGIN_SECS: u64 = 120;
+#[cfg(target_os = "linux")]
+const USER_AGENT: &str = concat!(
+    "Freefall/",
+    env!("CARGO_PKG_VERSION"),
+    " (linux) SkydiveEvents/1"
+);
+#[cfg(not(target_os = "linux"))]
 const CLIENT_VERSION: &str = "26.1213.1002518";
+#[cfg(not(target_os = "linux"))]
 const USER_AGENT: &str = "Skydive/1.0 (macOS) SkydiveEvents/1";
 
 static REFRESH_LOCK: OnceLock<AsyncMutex<()>> = OnceLock::new();
@@ -267,8 +275,7 @@ impl Credentials {
         redact_secrets(text, &[self.access_token.as_str()])
     }
 
-    /// Build a strict HTTPS-only, non-redirecting HTTP client with credential headers.
-    pub fn client(&self) -> Result<Client> {
+    fn client_headers(&self) -> Result<header::HeaderMap> {
         let token = self.access_token.trim();
         ensure!(!token.is_empty(), "Empty access token");
         let mut auth = header::HeaderValue::from_str(&format!("Bearer {token}"))
@@ -281,6 +288,8 @@ impl Credentials {
                 .map_err(|_| anyhow!("Account ID contains invalid HTTP header characters"))?;
             headers.insert("chatgpt-account-id", value);
         }
+        // The reference macOS build number does not describe a Linux installation.
+        #[cfg(not(target_os = "linux"))]
         headers.insert(
             "oai-client-version",
             header::HeaderValue::from_static(CLIENT_VERSION),
@@ -289,10 +298,18 @@ impl Credentials {
             header::ACCEPT,
             header::HeaderValue::from_static("application/json"),
         );
+        headers.insert(
+            header::USER_AGENT,
+            header::HeaderValue::from_static(USER_AGENT),
+        );
+        Ok(headers)
+    }
+
+    /// Build a strict HTTPS-only, non-redirecting HTTP client with credential headers.
+    pub fn client(&self) -> Result<Client> {
         Client::builder()
             .https_only(true)
-            .default_headers(headers)
-            .user_agent(USER_AGENT)
+            .default_headers(self.client_headers()?)
             .redirect(Policy::none())
             .timeout(Duration::from_secs(20))
             .build()
@@ -2182,6 +2199,24 @@ mod tests {
             oauth: OAuthConfig::default(),
             now_secs: Some(1_700_000_000),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_identifies_freefall_without_a_macos_build_number() -> Result<()> {
+        let creds = Credentials::new("test-token", Some("test-account".into()), AuthSource::Env);
+        let headers = creds.client_headers()?;
+        assert_eq!(
+            headers[header::USER_AGENT],
+            format!(
+                "Freefall/{} (linux) SkydiveEvents/1",
+                env!("CARGO_PKG_VERSION")
+            )
+        );
+        assert!(!headers.contains_key("oai-client-version"));
+        assert!(headers[header::AUTHORIZATION].is_sensitive());
+        assert_eq!(headers["chatgpt-account-id"], "test-account");
+        Ok(())
     }
 
     #[tokio::test]
