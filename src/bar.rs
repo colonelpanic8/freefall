@@ -51,6 +51,8 @@ use crate::{
     wake::{Chime, WakeEvent, WakeHandle, WakeKind, WakePhase, play_chime},
 };
 
+mod glass;
+
 mod accounts;
 mod planner;
 #[cfg(any(windows, test))]
@@ -61,10 +63,10 @@ mod x11;
 pub const DOUBLE_ESCAPE_WINDOW: Duration = Duration::from_millis(800);
 pub const BAR_STATE_FILE_NAME: &str = "bar-state.json";
 const BAR_WIDTH_COLLAPSED: f32 = 480.0;
-const BAR_WIDTH_COMPACT: f32 = 360.0;
-const BAR_HEIGHT_INITIAL: f32 = 48.0;
+const BAR_WIDTH_COMPACT: f32 = 338.0;
+const BAR_HEIGHT_INITIAL: f32 = 64.0;
 const PANEL_RADIUS: u8 = 22;
-const PILL_RADIUS: u8 = 24;
+const PILL_RADIUS: u8 = 26;
 const SUBTAB_HEIGHT: f32 = 28.0;
 const RESIZE_RETRY_DELAY: Duration = Duration::from_millis(200);
 const MAX_RESIZE_RETRIES: u8 = 5;
@@ -4173,8 +4175,7 @@ impl BarApp {
                 && matches!(self.state.status_tone, Tone::Warning | Tone::Error))
     }
 
-    /// Close, expand/collapse, session and mic buttons, laid out right to left.
-    /// Returns the left edge of the mic button.
+    /// Header controls are laid out from the trailing edge inwards.
     fn window_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> f32 {
         let p = self.palette;
         ui.spacing_mut().item_spacing.x = 6.0;
@@ -4196,11 +4197,20 @@ impl BarApp {
             }
         }
 
+        self.disclosure_ui(ui, ctx);
+        let (divider, _) = ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
+        ui.painter().rect_filled(divider, 0.0, p.border);
+        self.session_ui(ui);
+        self.microphone_ui(ui)
+    }
+
+    fn disclosure_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let p = self.palette;
         let expanded = self.state.expanded;
         let toggle = round_button(
             ui,
             p.ghost_tint(),
-            Lead::Expand { open: expanded },
+            if expanded { Lead::Collapse } else { Lead::More },
             if expanded {
                 "Hide controls"
             } else {
@@ -4217,13 +4227,13 @@ impl BarApp {
                 self.flush_settings(ctx);
             }
             self.state.expanded = !expanded;
+            self.prompt_open = !self.state.prompt_draft.is_empty();
             ctx.request_repaint();
         }
+    }
 
-        let (divider, _) = ui.allocate_exact_size(Vec2::new(1.0, 20.0), Sense::hover());
-        ui.painter().rect_filled(divider, 0.0, p.border);
-
-        let session = primary_session_button(ui, &p, &self.state);
+    fn session_ui(&mut self, ui: &mut egui::Ui) {
+        let session = primary_session_button(ui, &self.palette, &self.state);
         // A double-click on Stop must not start a new session.
         let repeated_start = self.state.connection == ConnectionState::Disconnected
             && (session.double_clicked() || session.triple_clicked());
@@ -4233,7 +4243,10 @@ impl BarApp {
         {
             self.dispatch(action);
         }
+    }
 
+    fn microphone_ui(&mut self, ui: &mut egui::Ui) -> f32 {
+        let p = self.palette;
         if self.state.base_opts.transport() == Transport::Chrome {
             return ui
                 .label(RichText::new("Chromium").size(12.0).color(p.muted))
@@ -4277,25 +4290,23 @@ impl BarApp {
         } else {
             hint
         };
-        // Collapsed, the prompt is plain text in the pill. Expanded, it sits on a soft field.
-        // Use an explicit frameless Frame rather than zeroing visuals.selection.stroke, which
-        // egui also uses as the foreground color for selected text.
-        let field_fill = if self.state.expanded {
-            p.surface
-        } else {
-            p.panel
-        };
+        let expanded = self.state.expanded;
+        let hint_color = if expanded { p.faint } else { p.text };
         let draft = &mut self.state.prompt_draft;
         let input = ui.add_sized(
             Vec2::new(ui.available_width(), ButtonSpec::CLOSE.height),
             TextEdit::singleline(draft)
-                .font(FontId::proportional(14.5))
-                .hint_text(RichText::new(hint).color(p.faint))
+                .id(egui::Id::unique(glass::PROMPT))
+                .font(FontId::proportional(15.))
+                .align(egui::Align2::LEFT_CENTER)
+                .hint_text(
+                    RichText::new(hint)
+                        .size(15.)
+                        .variation("wght", if expanded { 450. } else { 580. })
+                        .color(hint_color),
+                )
                 .frame(
-                    Frame::new()
-                        .fill(field_fill)
-                        .corner_radius(CornerRadius::same(16))
-                        .inner_margin(Margin::symmetric(12, 7)),
+                    Frame::new().inner_margin(Margin::symmetric(if expanded { 9 } else { 6 }, 5)),
                 ),
         );
         let enter_pressed = input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
@@ -4428,6 +4439,10 @@ impl BarApp {
     }
 
     fn collapsed_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, now: Instant) {
+        if self.voice_capsule() {
+            self.listening_ui(ui, ctx);
+            return;
+        }
         let p = self.palette;
         ui.horizontal(|ui| {
             ui.set_min_height(ButtonSpec::CLOSE.height);
@@ -4464,7 +4479,28 @@ impl BarApp {
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                self.window_controls(ui, ctx);
+                ui.spacing_mut().item_spacing.x = 4.;
+                let draft = !self.state.prompt_draft.trim().is_empty();
+                let mut send_clicked = false;
+                // Never replace Stop when a session is active.
+                if draft
+                    && self.state.connection == ConnectionState::Disconnected
+                    && !self.state.needs_sign_in()
+                    && !self.state.sign_in.is_in_progress()
+                {
+                    send_clicked = round_button(ui, p.primary_tint(), Lead::Send, "Send")
+                        .on_hover_text("Connect and send")
+                        .clicked();
+                } else {
+                    self.session_ui(ui);
+                    if draft && self.state.is_active() {
+                        send_clicked = round_button(ui, p.primary_tint(), Lead::Send, "Send")
+                            .on_hover_text("Send")
+                            .clicked();
+                    }
+                }
+                self.microphone_ui(ui);
+                self.disclosure_ui(ui, ctx);
                 if let Some(visible) = self.state.live_overlay {
                     let eye = overlay_eye_button(ui, &self.palette, visible);
                     if eye.clicked()
@@ -4474,7 +4510,17 @@ impl BarApp {
                     }
                 }
                 ui.spacing_mut().item_spacing.x = 2.0;
-                let input = self.prompt_field(ui, "Ask Skydive…", false);
+                let hint = match self.state.connection {
+                    ConnectionState::Connected
+                        if self.state.mic_wave_active() && self.prompt_open =>
+                    {
+                        "Talk or type"
+                    }
+                    ConnectionState::Connecting => "Connecting…",
+                    ConnectionState::Demo => "Overlay preview",
+                    _ => "Ask Skydive…",
+                };
+                let input = self.prompt_field(ui, hint, send_clicked);
                 // egui keeps widget focus after the window loses it.
                 let window_focused = ui.input(|i| i.focused);
                 self.prompt_open =
@@ -7333,7 +7379,12 @@ impl BarApp {
     fn target_bar_width(&self) -> f32 {
         if self.state.expanded {
             expanded_bar_width(self.state.base_opts.mode)
+        } else if self.voice_capsule() {
+            glass::VOICE_WIDTH
         } else if self.prompt_open
+            || !self.state.prompt_draft.is_empty()
+            || self.status_needs_attention(Instant::now())
+            || self.state.update.show_banner()
             || self.state.pending_confirm.is_some()
             || self
                 .state
@@ -7615,12 +7666,11 @@ enum Lead {
         filled: bool,
     },
     Spinner,
-    Power,
+    Start,
+    Stop,
+    More,
     Send,
-    /// Window expand and collapse: points down when closed, up when open.
-    Expand {
-        open: bool,
-    },
+    Collapse,
     Cross,
     Mic {
         on: bool,
@@ -7659,11 +7709,11 @@ impl ButtonSpec {
         radius: 12,
     };
     const TAB: Self = Self {
-        font: 12.5,
-        height: 28.0,
+        font: 13.,
+        height: 30.0,
         min_width: 0.0,
-        pad: 12.0,
-        radius: 14,
+        pad: 10.0,
+        radius: 10,
     };
     const SEGMENT: Self = Self {
         font: 12.0,
@@ -7734,7 +7784,7 @@ fn button_raw(
         .x;
     let icon_width = match lead {
         Lead::None => 0.0,
-        Lead::Eye { .. } => 13.0,
+        Lead::Eye { .. } | Lead::Start | Lead::Stop => 14.0,
         _ => LEAD_SIZE,
     };
     let lead_width = match lead {
@@ -7786,20 +7836,28 @@ fn button_raw(
             Lead::Spinner => egui::Spinner::new()
                 .color(tint.text)
                 .paint_at(ui, egui::Rect::from_center_size(center, Vec2::splat(13.0))),
-            Lead::Power => {
-                // An open ring with a bar through the gap: the standard power symbol.
-                let stroke = Stroke::new(1.6, tint.text);
-                let ring: Vec<Pos2> = (0..=20)
-                    .map(|i| {
-                        let angle = (-55.0 + 290.0 * i as f32 / 20.0).to_radians();
-                        center + Vec2::new(5.2 * angle.cos(), 0.6 + 5.2 * angle.sin())
-                    })
-                    .collect();
-                painter.add(egui::Shape::line(ring, stroke));
-                painter.line_segment(
-                    [center + Vec2::new(0.0, -6.2), center + Vec2::new(0.0, -0.4)],
-                    stroke,
+            Lead::Start => {
+                painter.add(egui::Shape::convex_polygon(
+                    vec![
+                        center + Vec2::new(-3.5, -6.),
+                        center + Vec2::new(6., 0.),
+                        center + Vec2::new(-3.5, 6.),
+                    ],
+                    tint.text,
+                    Stroke::new(1.5, tint.text),
+                ));
+            }
+            Lead::Stop => {
+                painter.rect_filled(
+                    egui::Rect::from_center_size(center, Vec2::splat(11.5)),
+                    3,
+                    tint.text,
                 );
+            }
+            Lead::More => {
+                for x in [-5., 0., 5.] {
+                    painter.circle_filled(center + Vec2::new(x, 0.), 1.55, tint.text);
+                }
             }
             Lead::Send => {
                 let stroke = Stroke::new(1.6, tint.text);
@@ -7816,8 +7874,8 @@ fn button_raw(
                     stroke,
                 ));
             }
-            Lead::Expand { open } => {
-                let dy = if open { -2.0 } else { 2.0 };
+            Lead::Collapse => {
+                let dy = -2.0;
                 let points = vec![
                     center + Vec2::new(-4.0, -dy),
                     center + Vec2::new(0.0, dy),
@@ -8076,14 +8134,14 @@ fn paint_mic(painter: &egui::Painter, center: Pos2, color: Color32, on: bool) {
     }
 }
 
-/// Four level bars that rise with the microphone level and rest as short ticks in silence.
+/// A five-bar meter. The silhouette stays legible even in silence.
 fn paint_wave(painter: &egui::Painter, center: Pos2, color: Color32, level: f32) {
-    const BARS: [(f32, f32); 4] = [(-6.75, 0.45), (-2.25, 1.0), (2.25, 0.7), (6.75, 0.32)];
+    const BARS: [(f32, f32); 5] = [(-8., 0.28), (-4., 0.82), (0., 1.), (4., 0.6), (8., 0.36)];
     let level = level.clamp(0.0, 1.0);
     for (x, weight) in BARS {
-        let height = 3.0 + 11.0 * weight * level;
+        let height = 3.0 + (5. + 11. * level) * weight;
         let bar = egui::Rect::from_center_size(center + Vec2::new(x, 0.0), Vec2::new(2.5, height));
-        painter.rect_filled(bar, CornerRadius::same(1), color);
+        painter.rect_filled(bar, CornerRadius::same(2), color);
     }
 }
 
@@ -8144,7 +8202,11 @@ fn mic_button(ui: &mut egui::Ui, p: &Palette, state: &BarState, level: f32) -> e
         (false, false) => p.ghost_tint(),
     };
     if listening {
-        tint.fill = p.surface;
+        tint = if state.expanded {
+            p.accent_tint()
+        } else {
+            Tint::solid(Color32::TRANSPARENT, p.text)
+        };
     }
     let lead = if listening {
         Lead::Wave {
@@ -8196,15 +8258,20 @@ fn primary_session_button(ui: &mut egui::Ui, p: &Palette, state: &BarState) -> e
             .on_hover_text("Sign in with ChatGPT to connect");
         }
     }
-    session_button(ui, p, state.connection)
+    session_button(ui, p, state.connection, state.expanded)
 }
 
-fn session_button(ui: &mut egui::Ui, p: &Palette, state: ConnectionState) -> egui::Response {
+fn session_button(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    state: ConnectionState,
+    expanded: bool,
+) -> egui::Response {
     let (label, tint, lead, hint) = match state {
         ConnectionState::Disconnected => (
             "Connect",
             p.primary_tint(),
-            Lead::Power,
+            Lead::Start,
             "Start a Skydive session",
         ),
         ConnectionState::Connecting => (
@@ -8215,18 +8282,30 @@ fn session_button(ui: &mut egui::Ui, p: &Palette, state: ConnectionState) -> egu
         ),
         ConnectionState::Connected => (
             "Stop",
-            p.danger_tint(),
-            Lead::Power,
+            if expanded {
+                p.danger_tint()
+            } else {
+                p.primary_tint()
+            },
+            Lead::Stop,
             "Stop the session, release input and clear the overlay (Esc twice)",
         ),
         ConnectionState::Demo => (
             "Stop",
-            p.danger_tint(),
-            Lead::Power,
+            if expanded {
+                p.danger_tint()
+            } else {
+                p.primary_tint()
+            },
+            Lead::Stop,
             "Stop the local overlay preview",
         ),
     };
-    round_button(ui, tint, lead, label).on_hover_text(hint)
+    if expanded {
+        button(ui, label, tint, lead, true, ButtonSpec::ACTION).on_hover_text(hint)
+    } else {
+        round_button(ui, tint, lead, label).on_hover_text(hint)
+    }
 }
 
 /// An icon-only circular button that keeps its spoken name for assistive technology.
@@ -8510,20 +8589,20 @@ impl eframe::App for BarApp {
         }
 
         let expanded = self.state.expanded;
-        // The window is transparent; the rounded panel is the only visible surface.
-        let panel_frame = Frame::new()
-            .fill(p.panel)
-            .stroke(Stroke::new(1.0, p.border))
-            .corner_radius(CornerRadius::same(if expanded {
-                PANEL_RADIUS
-            } else {
-                PILL_RADIUS
-            }))
-            .inner_margin(if expanded {
-                Margin::symmetric(14, 12)
-            } else {
-                Margin::symmetric(8, 8)
-            });
+        let panel_frame = if expanded {
+            Frame::new()
+                .fill(p.panel)
+                .stroke(Stroke::new(1.0, p.border))
+                .corner_radius(CornerRadius::same(PANEL_RADIUS))
+                .inner_margin(Margin::symmetric(14, 13))
+                .outer_margin(Margin::same(glass::GUTTER))
+                .shadow(glass::shadow())
+        } else {
+            self.paint_compact(ui);
+            Frame::new()
+                .inner_margin(Margin::symmetric(11, 9))
+                .outer_margin(Margin::same(glass::GUTTER))
+        };
         let chrome_height = panel_frame.total_margin().sum().y;
 
         let content_height = egui::CentralPanel::default()
@@ -8532,7 +8611,7 @@ impl eframe::App for BarApp {
                 // The panel's own min_rect already spans the window, so measure a
                 // nested scope or the bar could never shrink.
                 ui.scope(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 10.0);
                     if expanded {
                         self.expanded_ui(ui, &ctx, now);
                     } else {
@@ -12169,12 +12248,85 @@ mod tests {
     }
 
     #[test]
+    fn voice_bar_never_hides_pending_actions_or_drafts() {
+        let ctx = egui::Context::default();
+        let (mut app, _rx) = test_bar_app(&ctx, Options::parse_from(["freefall", "--bar"]));
+        app.state.live_mic = Some(true);
+        app.state.connection = ConnectionState::Connected;
+        assert_eq!(app.target_bar_width(), glass::VOICE_WIDTH);
+        app.state.pending_confirm = Some(ConfirmRequest {
+            command_id: "approval".into(),
+            title: "Proceed?".into(),
+            detail: None,
+        });
+        assert_eq!(app.target_bar_width(), BAR_WIDTH_COLLAPSED);
+        app.state.pending_confirm = None;
+        app.state.prompt_draft = "Keep this draft".into();
+        assert_eq!(app.target_bar_width(), BAR_WIDTH_COLLAPSED);
+        app.state.prompt_draft.clear();
+        app.state.status_line = "Connection interrupted".into();
+        app.state.status_tone = Tone::Warning;
+        assert_eq!(app.target_bar_width(), BAR_WIDTH_COLLAPSED);
+        app.state.status_line.clear();
+        assert!(app.voice_capsule());
+        app.state.live_mic = Some(false);
+        assert!(!app.voice_capsule());
+    }
+
+    #[test]
+    fn listening_label_opens_a_working_prompt_and_stop_remains_available() {
+        use eframe::App;
+        let ctx = egui::Context::default();
+        let (mut app, mut actions) = test_bar_app(&ctx, Options::parse_from(["freefall", "--bar"]));
+        while actions.try_recv().is_ok() {}
+        app.state.live_mic = Some(true);
+        app.state.connection = ConnectionState::Connected;
+        let render = |app: &mut BarApp, events| {
+            let width = app.target_bar_width();
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    Pos2::ZERO,
+                    Vec2::new(width, BAR_HEIGHT_INITIAL),
+                )),
+                focused: true,
+                events,
+                ..Default::default()
+            };
+            let mut frame = ctx.run_ui(raw, |ui| app.ui(ui, &mut eframe::Frame::_new_kittest()));
+            frame.textures_delta.clear();
+        };
+        let click = |app: &mut BarApp, pos| {
+            render(app, vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                render(
+                    app,
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }],
+                );
+            }
+        };
+        render(&mut app, vec![]);
+        click(&mut app, Pos2::new(85., 32.));
+        assert!(app.prompt_open);
+        render(&mut app, vec![]);
+        render(&mut app, vec![egui::Event::Text("Follow up".into())]);
+        assert_eq!(app.state.prompt_draft, "Follow up");
+        click(&mut app, Pos2::new(BAR_WIDTH_COLLAPSED - 34., 32.));
+        assert!(matches!(actions.try_recv(), Ok(BarAction::Disconnect)));
+        assert_eq!(app.state.connection, ConnectionState::Disconnected);
+    }
+
+    #[test]
     fn collapsed_prompt_fits_hint_in_all_states() {
         let ctx = egui::Context::default();
         crate::fonts::install(&ctx);
         let hint = "Ask Skydive…";
         let hint_width = ctx.fonts_mut(|f| {
-            f.layout_no_wrap(hint.to_owned(), FontId::proportional(14.5), Color32::WHITE)
+            f.layout_no_wrap(hint.to_owned(), FontId::proportional(15.), Color32::WHITE)
                 .size()
                 .x
         });
@@ -12193,6 +12345,7 @@ mod tests {
                 });
             }),
             ("live_with_eye", |app| {
+                app.state.live_mic = Some(false);
                 app.state.auth_status = AuthStatus::SignedIn(AccountSummary {
                     source: AuthSource::FreefallAuth(PathBuf::from("/tmp/auth.json")),
                     email: Some("ivan@example.com".into()),
@@ -12203,7 +12356,6 @@ mod tests {
                     expired: false,
                 });
                 app.state.connection = ConnectionState::Connected;
-                app.state.live_mic = Some(true);
                 app.state.live_overlay = Some(true);
             }),
             ("signed_out", |app| {
@@ -12229,10 +12381,8 @@ mod tests {
                 },
                 |ui| {
                     let frame = Frame::new()
-                        .fill(app.palette.panel)
-                        .stroke(Stroke::new(1.0, app.palette.border))
-                        .corner_radius(CornerRadius::same(PILL_RADIUS))
-                        .inner_margin(Margin::symmetric(8, 8));
+                        .outer_margin(Margin::same(glass::GUTTER))
+                        .inner_margin(Margin::symmetric(11, 9));
                     egui::CentralPanel::default().frame(frame).show(ui, |ui| {
                         app.collapsed_ui(ui, &ctx, now);
                     });
