@@ -45,6 +45,7 @@ const PLACEHOLDER_FAMILIES: &[&str] = &["LastResort", "Last Resort"];
 
 /// Loads fallback faces in the background and installs them once found.
 pub(crate) fn install(ctx: &egui::Context) {
+    ctx.set_fonts(definitions(Vec::new()));
     let ctx = ctx.clone();
     let spawned = std::thread::Builder::new()
         .name("freefall-fonts".into())
@@ -63,6 +64,13 @@ pub(crate) fn install(ctx: &egui::Context) {
 
 fn definitions(fallbacks: Vec<(String, FontData)>) -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
+    let inter = FontData::from_static(include_bytes!("brand/inter/InterVariable.ttf"));
+    fonts.font_data.insert("Inter".into(), inter.into());
+    fonts
+        .families
+        .entry(FontFamily::Proportional)
+        .or_default()
+        .insert(0, "Inter".into());
     for (name, data) in fallbacks {
         for family in [FontFamily::Proportional, FontFamily::Monospace] {
             fonts.families.entry(family).or_default().push(name.clone());

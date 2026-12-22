@@ -7433,50 +7433,50 @@ struct Palette {
 impl Palette {
     const LIGHT: Self = Self {
         dark: false,
-        panel: Color32::from_rgb(252, 252, 251),
-        surface: Color32::from_rgb(238, 238, 236),
+        panel: Color32::from_rgb(251, 252, 255),
+        surface: Color32::from_rgb(237, 241, 248),
         raised: Color32::WHITE,
-        input: Color32::from_rgb(238, 238, 236),
-        border: Color32::from_rgb(226, 226, 223),
-        text: Color32::from_rgb(17, 17, 19),
-        muted: Color32::from_rgb(85, 85, 91),
-        faint: Color32::from_rgb(112, 112, 119),
-        primary: Color32::from_rgb(17, 17, 19),
+        input: Color32::from_rgb(241, 244, 250),
+        border: Color32::from_rgb(219, 226, 238),
+        text: Color32::from_rgb(19, 29, 49),
+        muted: Color32::from_rgb(75, 89, 112),
+        faint: Color32::from_rgb(97, 110, 133),
+        primary: Color32::from_rgb(24, 38, 65),
         on_primary: Color32::from_rgb(250, 250, 250),
-        accent: Color32::from_rgb(17, 17, 19),
-        accent_bg: Color32::from_rgb(230, 230, 227),
-        ok: Color32::from_rgb(20, 128, 68),
+        accent: Color32::from_rgb(26, 92, 205),
+        accent_bg: Color32::from_rgb(223, 236, 255),
+        ok: Color32::from_rgb(15, 126, 89),
         ok_bg: Color32::from_rgb(222, 243, 230),
         amber: Color32::from_rgb(170, 90, 0),
         warn_bg: Color32::from_rgb(252, 240, 216),
         red: Color32::from_rgb(208, 48, 48),
         red_text: Color32::from_rgb(180, 34, 34),
         err_bg: Color32::from_rgb(251, 230, 230),
-        log_bg: Color32::from_rgb(244, 244, 242),
+        log_bg: Color32::from_rgb(241, 245, 251),
     };
 
     const DARK: Self = Self {
         dark: true,
-        panel: Color32::from_rgb(17, 17, 19),
-        surface: Color32::from_rgb(38, 38, 41),
-        raised: Color32::from_rgb(58, 58, 63),
-        input: Color32::from_rgb(38, 38, 41),
-        border: Color32::from_rgb(44, 44, 48),
-        text: Color32::from_rgb(244, 244, 245),
-        muted: Color32::from_rgb(176, 176, 182),
-        faint: Color32::from_rgb(140, 140, 147),
-        primary: Color32::from_rgb(244, 244, 245),
-        on_primary: Color32::from_rgb(17, 17, 19),
-        accent: Color32::from_rgb(244, 244, 245),
-        accent_bg: Color32::from_rgb(50, 50, 54),
-        ok: Color32::from_rgb(95, 211, 138),
+        panel: Color32::from_rgb(24, 29, 40),
+        surface: Color32::from_rgb(39, 46, 62),
+        raised: Color32::from_rgb(63, 75, 97),
+        input: Color32::from_rgb(33, 40, 55),
+        border: Color32::from_rgb(57, 67, 86),
+        text: Color32::from_rgb(245, 248, 255),
+        muted: Color32::from_rgb(188, 199, 220),
+        faint: Color32::from_rgb(153, 167, 193),
+        primary: Color32::from_rgb(238, 245, 255),
+        on_primary: Color32::from_rgb(21, 33, 58),
+        accent: Color32::from_rgb(131, 189, 255),
+        accent_bg: Color32::from_rgb(38, 64, 98),
+        ok: Color32::from_rgb(99, 222, 185),
         ok_bg: Color32::from_rgb(20, 48, 32),
         amber: Color32::from_rgb(236, 168, 72),
         warn_bg: Color32::from_rgb(56, 38, 16),
         red: Color32::from_rgb(206, 60, 60),
         red_text: Color32::from_rgb(250, 142, 142),
         err_bg: Color32::from_rgb(62, 24, 24),
-        log_bg: Color32::from_rgb(10, 10, 12),
+        log_bg: Color32::from_rgb(18, 23, 33),
     };
 
     fn for_theme(theme: BarTheme) -> Self {
@@ -7950,11 +7950,15 @@ fn toggle_chip(
         let mut text_color = if on { palette.text } else { palette.muted };
         let mut track = match (on, warning) {
             (true, true) => palette.amber,
-            (true, false) => palette.primary,
+            (true, false) => palette.accent,
             (false, _) => mix(palette.panel, palette.text, 0.16),
         };
         let mut knob = if on {
-            palette.on_primary
+            if palette.dark {
+                palette.panel
+            } else {
+                Color32::WHITE
+            }
         } else {
             mix(palette.panel, palette.text, 0.6)
         };
@@ -7986,8 +7990,9 @@ fn toggle_chip(
             );
         }
         let travel = SWITCH_SIZE.x / 2.0 - SWITCH_SIZE.y / 2.0;
-        let knob_x = switch.center().x + if on { travel } else { -travel };
-        painter.circle_filled(Pos2::new(knob_x, switch.center().y), 5.0, knob);
+        let t = ui.ctx().animate_bool_with_time(response.id, on, 0.14);
+        let knob_x = switch.center().x + (2. * t - 1.) * travel;
+        painter.circle_filled(Pos2::new(knob_x, switch.center().y), 5.75, knob);
     }
 
     response.widget_info(|| {
@@ -8295,7 +8300,7 @@ fn underline_tab(ui: &mut egui::Ui, p: &Palette, label: &str, active: bool) -> e
                 Pos2::new(rect.left(), rect.bottom() - 2.0),
                 Pos2::new(rect.right(), rect.bottom()),
             );
-            painter.rect_filled(line, CornerRadius::same(1), p.primary);
+            painter.rect_filled(line, CornerRadius::same(1), p.accent);
         }
         if response.has_focus() {
             painter.rect_stroke(
