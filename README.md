@@ -25,10 +25,10 @@
       <sub><strong>Click-through ink over any app</strong></sub>
     </td>
     <td align="center">
-      <a href="#the-new-look">
+      <a href="#desktop-controls">
         <picture>
-          <source media="(prefers-color-scheme: dark)" srcset="docs/images/bar-expanded-dark.webp">
-          <img src="docs/images/bar-expanded-light.webp" height="190" alt="Expanded Freefall floating control bar over a Hyprland desktop.">
+          <source media="(prefers-color-scheme: dark)" srcset="docs/images/desktop/dark-expanded.png">
+          <img src="docs/images/desktop/light-expanded.png" width="380" alt="Expanded Freefall floating control bar.">
         </picture>
       </a>
       <br>
@@ -95,37 +95,41 @@ Every clip below is recorded at normal speed against live OpenAI Skydive session
 
 ---
 
-## The New Look
+## Desktop controls
 
-Freefall now ships with the **Tandem brand identity** and a **transparent, collapsible floating control bar** in both Light and Dark themes (screenshots below adapt automatically to your GitHub color scheme).
+Freefall’s floating bar supports light and dark themes. Drag the `ff.` mark to move it.
 
-### Collapsible floating pill
+### Text and voice
 
-Starts as a minimal neutral capsule pill with the `ff.` mark, prompt, always-visible **Mic** toggle (animated level bars while listening), and circular power button to connect or stop. Click the prompt to widen it, drag the `ff.` mark to reposition it, or click the chevron to reveal full controls. Ordinary status updates stay out of the pill; warnings and errors expand a status line underneath.
+Click **Ask Skydive** to type, then press **Enter** or click the arrow. Click the microphone to choose whether to share your voice, then press the play button to connect. During a voice session, the bar folds down to **Listening** when the prompt is empty and unfocused. Click **Listening** to type, click the waveform to mute, or press the square to stop. Warnings and permission requests open automatically.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/bar-pill-dark.webp">
-  <img src="docs/images/bar-pill-light.webp" alt="Freefall's transparent rounded floating pill bar hovering over a Hyprland desktop.">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/desktop/dark-idle.png">
+  <img src="docs/images/desktop/light-idle.png" alt="Freefall prompt, microphone, and start button.">
+</picture>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/desktop/dark-voice.png">
+  <img src="docs/images/desktop/light-voice.png" alt="Listening, with a live volume meter and stop button.">
 </picture>
 
 ### Expanded controls & live settings
 
-Expand the pill for switch toggles (**System audio**, **Wake**, **Overlay + `@ff`**, **Shortcuts**), offline **Test overlay** / **Clear overlay**, live **Log**, and **Settings** with underlined tabs and segmented controls that apply immediately and auto-save to `config.toml`.
+Click **…** for session switches, overlay tools, **Context**, **Planner**, **Log**, and **Settings**. Use the up chevron to collapse the panel. The close button in the expanded panel follows your tray preference.
 
 <table>
   <tr>
     <td width="50%">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/images/bar-expanded-dark.webp">
-        <img src="docs/images/bar-expanded-light.webp" alt="Expanded Freefall floating control bar showing prompt, toggles, overlay tests, log, and settings.">
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/desktop/dark-expanded.png">
+        <img src="docs/images/desktop/light-expanded.png" alt="Expanded Freefall floating control bar showing prompt, toggles, overlay tests, log, and settings.">
       </picture>
       <br>
       <sub><strong>Expanded bar</strong> — prompt, mic, system audio, wake word, overlay/<code>@ff</code>, Hyprland shortcuts, and offline overlay test.</sub>
     </td>
     <td width="50%">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/images/bar-settings-dark.webp">
-        <img src="docs/images/bar-settings-light.webp" alt="Freefall live Settings panel showing General, Audio, Wake, and Actions tabs.">
+        <source media="(prefers-color-scheme: dark)" srcset="docs/images/desktop/dark-settings.png">
+        <img src="docs/images/desktop/light-settings.png" alt="Freefall live Settings panel showing General, Audio, Wake, and Actions tabs.">
       </picture>
       <br>
       <sub><strong>Live Settings</strong> — theme, reasoning effort, FPS, typewriter animation, portal input, monitors, wake word, and <code>@ff</code> actions.</sub>
@@ -219,7 +223,7 @@ nix run . -- --mode linux --bar
 freefall.exe --mode windows --bar
 ```
 
-- Opens as a compact transparent capsule pill with the `ff.` mark, an icon-only power button to connect or stop, and an always-visible **Mic** toggle (on by default outside planner mode, with live level bars while listening and click-to-mute). Clicking the prompt widens it; clicking the chevron expands switch toggles, **Test overlay**, **Log**, and **Settings**.
+- Click the text field to type or click the play button to connect. Click **…** for the full controls. Click **Listening** to type a follow-up during a voice session.
 - **Settings** manages your account (**Settings → Account**) and configures theme, reasoning effort, FPS, timeout, session defaults, context, audio devices, wake-word options, and `@ff` local actions — applying live and auto-saving to `$XDG_CONFIG_HOME/freefall/config.toml` (`%APPDATA%\freefall\config.toml` on Windows).
 - **In-bar Sign-in:** If no account is signed in yet, the bar offers a **Sign in** button directly (browser PKCE OAuth with automatic device-code fallback) without needing a terminal or the `codex` CLI.
 - **Hyprland window rule:** Because the window is transparent around a rounded panel, add a rule for class `freefall-bar` (`float`, `decorate = false`, `no_shadow`, `no_blur`) so the compositor does not draw a frame around it.
