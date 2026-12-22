@@ -5056,28 +5056,23 @@ impl BarApp {
                 .on_hover_cursor(egui::CursorIcon::Grab)
                 .on_hover_text("Drag to move");
             self.start_bar_drag(&wordmark);
-            let mode_resp = ui.label(RichText::new(self.mode_badge()).size(12.0).color(p.muted));
-            let mut drag_left = mode_resp.rect.right();
-            if self.state.has_session_context() || self.state.session_context_dirty() {
-                let (label, tint) = if self.state.session_context_dirty() {
-                    ("Context modified", p.warning_tint())
-                } else {
-                    ("Context active", p.accent_tint())
-                };
-                let badge = button(
-                    ui,
-                    label,
-                    tint,
-                    Lead::Dot { filled: true },
-                    true,
-                    ButtonSpec::GHOST,
-                )
-                .on_hover_text(self.context_badge_tooltip());
-                drag_left = badge.rect.right();
-                if badge.clicked() {
-                    self.toggle_pane(ctx, BarPane::Context);
+            let (status, color) = match self.state.connection {
+                ConnectionState::Connected if self.state.mic_wave_active() => ("Listening", p.ok),
+                ConnectionState::Connected => ("Connected", p.ok),
+                ConnectionState::Connecting => ("Connecting", p.amber),
+                ConnectionState::Demo => ("Preview", p.accent),
+                ConnectionState::Disconnected if self.state.wake_ready && self.state.wake_word => {
+                    ("Wake word on", p.ok)
                 }
-            }
+                ConnectionState::Disconnected => (self.mode_badge(), p.muted),
+            };
+            let (dot, _) = ui.allocate_exact_size(Vec2::splat(6.), Sense::hover());
+            ui.painter().circle_filled(dot.center(), 3., color);
+            let drag_left = ui
+                .label(RichText::new(status).size(12.5).color(color))
+                .on_hover_text(self.mode_badge())
+                .rect
+                .right();
             let drag_right = ui
                 .with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let controls_left = self.window_controls(ui, ctx);
@@ -5100,23 +5095,32 @@ impl BarApp {
             self.confirm_banner_ui(ui);
         }
 
-        ui.horizontal(|ui| {
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let can_send = !self.state.prompt_draft.trim().is_empty();
-                let send_tint = if can_send {
-                    p.primary_tint()
-                } else {
-                    Tint::solid(p.surface, p.faint)
-                };
-                let send = round_button_enabled(ui, send_tint, Lead::Send, can_send, "Send")
-                    .on_hover_text("Send");
-                self.prompt_field(
-                    ui,
-                    "Ask Skydive… (Enter to connect or send)",
-                    send.clicked(),
-                );
+        let focused = ctx.memory(|m| m.has_focus(egui::Id::unique(glass::PROMPT)));
+        Frame::new()
+            .fill(p.input)
+            .corner_radius(CornerRadius::same(22))
+            .inner_margin(Margin::same(5))
+            .stroke(Stroke::new(1., if focused { p.accent } else { p.border }))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let can_send = !self.state.prompt_draft.trim().is_empty();
+                        let tint = if can_send {
+                            p.primary_tint()
+                        } else {
+                            Tint::solid(p.border, p.muted)
+                        };
+                        let send = round_button_enabled(ui, tint, Lead::Send, can_send, "Send")
+                            .on_hover_text("Send · Enter");
+                        let hint = if self.state.mic_wave_active() {
+                            "Talk or type"
+                        } else {
+                            "Ask Skydive…"
+                        };
+                        self.prompt_field(ui, hint, send.clicked());
+                    });
+                });
             });
-        });
 
         #[cfg(target_os = "linux")]
         if self.state.compositor == Compositor::X11 {
@@ -5231,27 +5235,14 @@ impl BarApp {
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let clear = action_button(
-                    ui,
-                    &p,
-                    "Clear overlay",
-                    p.ghost_tint(),
-                    true,
-                    ButtonSpec::CHIP,
-                );
-                if clear.clicked() {
+                ui.spacing_mut().item_spacing.x = 4.;
+                if round_button(ui,p.ghost_tint(),Lead::Erase,"Clear overlay")
+                    .on_hover_text("Clear overlay").clicked() {
                     self.dispatch(BarAction::ClearOverlay);
                 }
-
                 let can_test = self.state.can_test_overlay();
-                let test = action_button(
-                    ui,
-                    &p,
-                    "Test overlay",
-                    p.ghost_tint(),
-                    can_test,
-                    ButtonSpec::CHIP,
-                );
+                let tint = if can_test { p.ghost_tint() } else { p.disabled(p.ghost_tint()) };
+                let test = round_button_enabled(ui,tint,Lead::Preview,can_test,"Test overlay");
                 let test_hint = if self.state.base_opts.mode == Mode::Ios {
                     if can_test {
                         "Draw a sample box and label on the active phone mirror window"
@@ -5259,7 +5250,7 @@ impl BarApp {
                         "Connect with Phone replies set to window to test drawings"
                     }
                 } else {
-                    "Draw a local sample click-through ink box & label"
+                    "Test overlay with a sample drawing"
                 };
                 if test.on_hover_text(test_hint).clicked() {
                     self.dispatch(BarAction::TestOverlay {
@@ -5268,24 +5259,7 @@ impl BarApp {
                 }
 
                 if let Some(visible) = self.state.live_overlay {
-                    let (label, tint, hint) = if visible {
-                        (
-                            "Hide ink",
-                            p.secondary_tint(),
-                            "Hide overlay ink without erasing drawings",
-                        )
-                    } else {
-                        ("Show ink", p.warning_tint(), "Show hidden overlay ink")
-                    };
-                    let vis_btn = button(
-                        ui,
-                        label,
-                        tint,
-                        Lead::Eye { visible },
-                        true,
-                        ButtonSpec::CHIP,
-                    )
-                    .on_hover_text(hint);
+                    let vis_btn = overlay_eye_button(ui, &p, visible);
                     if vis_btn.clicked()
                         && let Some(action) = self.state.toggle_overlay_visibility()
                     {
@@ -5308,82 +5282,59 @@ impl BarApp {
 
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            let has_ctx = self.state.has_session_context();
-            let ctx_dirty = self.state.session_context_dirty();
-            let context_tint = if ctx_dirty {
-                p.warning_tint()
-            } else if self.state.pane == Some(BarPane::Context) || has_ctx {
-                p.secondary_tint()
+            let log_label = if self.state.logs.is_empty() {
+                "Log".to_owned()
             } else {
-                p.ghost_tint()
+                format!("Log ({})", self.state.logs.len())
             };
-            let context_btn = button(
-                ui,
-                "Context",
-                context_tint,
-                Lead::None,
-                true,
-                ButtonSpec::TAB,
-            )
-            .on_hover_text(
-                "Add temporary, session-scoped notes and guardrails (not saved to config.toml)",
-            );
-            if has_ctx || ctx_dirty {
-                let dot_color = if ctx_dirty { p.amber } else { p.accent };
-                ui.painter().circle_filled(
-                    Pos2::new(context_btn.rect.right() - 3.0, context_btn.rect.top() + 3.0),
-                    3.0,
-                    dot_color,
-                );
-            }
-            if context_btn.clicked() {
-                self.toggle_pane(ctx, BarPane::Context);
-            }
-
-            let log_label = format!("Log ({})", self.state.logs.len());
+            let context_hint = self.context_badge_tooltip();
             for (pane, label, hint) in [
+                (BarPane::Context, "Context", context_hint.as_str()),
                 (
                     BarPane::Planner,
                     "Planner",
-                    "Direct Skydive, read reports and adjust reviews",
+                    "Direct Skydive and review reports",
                 ),
                 (BarPane::Log, log_label.as_str(), "Open the session log"),
-                (
-                    BarPane::Settings,
-                    "Settings",
-                    "Edit defaults saved to config.toml",
-                ),
+                (BarPane::Settings, "Settings", "Edit Freefall preferences"),
             ] {
-                let open = self.state.pane == Some(pane);
-                let tint =
-                    if open || (pane == BarPane::Planner && self.state.planner_status.is_some()) {
-                        p.secondary_tint()
-                    } else {
-                        p.ghost_tint()
-                    };
-                if button(ui, label, tint, Lead::None, true, ButtonSpec::TAB)
-                    .on_hover_text(hint)
-                    .clicked()
+                let tint = if self.state.pane == Some(pane) {
+                    p.accent_tint()
+                } else {
+                    p.ghost_tint()
+                };
+                let tab = button(ui, label, tint, Lead::Pane(pane), true, ButtonSpec::TAB)
+                    .on_hover_text(hint);
+                if (pane == BarPane::Context
+                    && (self.state.has_session_context() || self.state.session_context_dirty()))
+                    || (pane == BarPane::Planner && self.state.planner_status.is_some())
                 {
+                    let dirty = pane == BarPane::Context && self.state.session_context_dirty();
+                    ui.painter().circle_filled(
+                        tab.rect.right_top() + Vec2::new(-4., 5.),
+                        3.,
+                        if dirty { p.amber } else { p.accent },
+                    );
+                }
+                if tab.clicked() {
                     self.toggle_pane(ctx, pane);
                 }
             }
-
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let stop_hint = if self.state.wake_word {
-                    format!("or “{}”", wake_cfg.primary_stop_phrase())
-                } else {
-                    "stops".to_owned()
-                };
-                ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(RichText::new(stop_hint).size(11.0).color(p.faint));
-                keycap(ui, &p, "Esc");
-                keycap(ui, &p, "Esc");
-                ui.add_space(4.0);
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let status = self.status_text(now).unwrap_or_default();
-                    ui.add(egui::Label::new(status).truncate());
-                });
+                ui.spacing_mut().item_spacing.x = 4.;
+                if self.state.is_active() || self.state.connection == ConnectionState::Demo {
+                    ui.label(RichText::new("to stop").size(11.5).color(p.muted))
+                        .on_hover_text(format!(
+                            "Stop with Escape twice or the wake phrase “{}” when enabled",
+                            wake_cfg.primary_stop_phrase()
+                        ));
+                    keycap(ui, &p, "Esc");
+                    keycap(ui, &p, "Esc");
+                }
+                if let Some(status) = self.status_text(now) {
+                    ui.add(egui::Label::new(status.clone()).truncate())
+                        .on_hover_text(status);
+                }
             });
         });
 
@@ -7669,6 +7620,9 @@ enum Lead {
     Start,
     Stop,
     More,
+    Pane(BarPane),
+    Erase,
+    Preview,
     Send,
     Collapse,
     Cross,
@@ -7784,7 +7738,7 @@ fn button_raw(
         .x;
     let icon_width = match lead {
         Lead::None => 0.0,
-        Lead::Eye { .. } | Lead::Start | Lead::Stop => 14.0,
+        Lead::Eye { .. } | Lead::Pane(_) | Lead::Start | Lead::Stop => 14.0,
         _ => LEAD_SIZE,
     };
     let lead_width = match lead {
@@ -7859,6 +7813,41 @@ fn button_raw(
                     painter.circle_filled(center + Vec2::new(x, 0.), 1.55, tint.text);
                 }
             }
+            Lead::Preview => {
+                let pen = Stroke::new(1.5, tint.text);
+                painter.rect_stroke(
+                    egui::Rect::from_center_size(center, Vec2::new(16., 12.)),
+                    3,
+                    pen,
+                    StrokeKind::Inside,
+                );
+                painter.add(egui::Shape::convex_polygon(
+                    vec![
+                        center + Vec2::new(-1.8, -3.),
+                        center + Vec2::new(3., 0.),
+                        center + Vec2::new(-1.8, 3.),
+                    ],
+                    tint.text,
+                    Stroke::NONE,
+                ));
+            }
+            Lead::Erase => {
+                let pen = Stroke::new(1.5, tint.text);
+                let at = |x, y| center + Vec2::new(x, y);
+                painter.add(egui::Shape::closed_line(
+                    vec![
+                        at(-7., 2.),
+                        at(1.5, -6.5),
+                        at(7., -1.),
+                        at(0., 6.),
+                        at(-3., 6.),
+                    ],
+                    pen,
+                ));
+                painter.line_segment([at(-3., -2.), at(2.5, 3.5)], pen);
+                painter.line_segment([at(-2., 6.), at(8., 6.)], pen);
+            }
+            Lead::Pane(pane) => glass::pane_icon(painter, center, pane, tint.text),
             Lead::Send => {
                 let stroke = Stroke::new(1.6, tint.text);
                 painter.line_segment(

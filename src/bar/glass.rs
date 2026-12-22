@@ -126,3 +126,46 @@ impl BarApp {
         });
     }
 }
+
+/// Stroke icons for the control drawer, sized independently of OS fonts.
+pub(super) fn pane_icon(painter: &egui::Painter, center: Pos2, pane: BarPane, color: Color32) {
+    let pen = Stroke::new(1.4, color);
+    let at = |x, y| center + Vec2::new(x, y);
+    let line = |x, y, u, v| {
+        painter.line_segment([at(x, y), at(u, v)], pen);
+    };
+    match pane {
+        BarPane::Context => {
+            painter.rect_stroke(
+                egui::Rect::from_center_size(center, Vec2::new(12., 14.)),
+                3,
+                pen,
+                StrokeKind::Inside,
+            );
+            line(-3., -2., 3., -2.);
+            line(-3., 1.5, 1., 1.5);
+        }
+        BarPane::Planner => {
+            for (x, y) in [(-5., 4.), (5., -4.)] {
+                painter.circle_stroke(at(x, y), 2., pen);
+            }
+            painter.add(egui::Shape::line(
+                vec![at(-5., 2.), at(-5., 0.), at(5., 0.), at(5., -2.)],
+                pen,
+            ));
+        }
+        BarPane::Log => {
+            for y in [-4., 0., 4.] {
+                painter.circle_filled(at(-5.5, y), 1., color);
+                line(-2., y, 6., y);
+            }
+        }
+        BarPane::Settings => {
+            for (x, y) in [(2., -3.), (-2., 3.)] {
+                line(-7., y, x - 2., y);
+                line(x + 2., y, 7., y);
+                painter.circle_stroke(at(x, y), 1.9, pen);
+            }
+        }
+    }
+}
