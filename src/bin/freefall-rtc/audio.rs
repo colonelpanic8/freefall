@@ -220,6 +220,16 @@ fn resolve_pulse_device(stream: PulseStream, requested: Option<&str>) -> Option<
 
 #[cfg(not(windows))]
 fn pulse(stream: PulseStream, device: Option<&str>) -> Result<Child> {
+    let latency = "--latency-msec=60";
+    #[cfg(target_os = "linux")]
+    let latency = match (
+        stream,
+        std::env::var("FREEFALL_MIC_LATENCY_MS").ok().as_deref(),
+    ) {
+        (PulseStream::Microphone, Some("20")) => "--latency-msec=20",
+        (PulseStream::Microphone, Some("30")) => "--latency-msec=30",
+        _ => latency,
+    };
     let mut command = Command::new("pacat");
     command
         .args([
@@ -227,7 +237,7 @@ fn pulse(stream: PulseStream, device: Option<&str>) -> Result<Child> {
             "--format=s16le",
             "--rate=48000",
             "--channels=1",
-            "--latency-msec=60",
+            latency,
             "--client-name=freefall",
         ])
         .kill_on_drop(true);
@@ -2989,22 +2999,37 @@ esac
             std::fs::set_permissions(&pacat, std::fs::Permissions::from_mode(0o700))?;
             std::fs::write(dir.path().join("silence.pcm"), vec![0u8; FRAME * 4])?;
 
-            let status = Command::new(std::env::current_exe()?)
-                .args([
-                    "--exact",
-                    "audio::tests::linux_pacat_uses_selected_devices_and_falls_back_when_unplugged",
-                ])
-                .env_clear()
-                .env("FREEFALL_FAKE_AUDIO_DEVICES", dir.path())
-                .env("PATH", dir.path())
-                .env(
-                    "CAT",
-                    freefall::options::executable("cat").context("missing cat")?,
-                )
-                .current_dir(dir.path())
-                .status()
-                .await?;
-            ensure!(status.success(), "isolated device selection test failed");
+            for latency in [
+                None,
+                Some("60"),
+                Some("30"),
+                Some("20"),
+                Some("unsupported"),
+            ] {
+                let mut child = Command::new(std::env::current_exe()?);
+                child
+                    .args([
+                        "--exact",
+                        "audio::tests::linux_pacat_uses_selected_devices_and_falls_back_when_unplugged",
+                    ])
+                    .env_clear()
+                    .env("FREEFALL_FAKE_AUDIO_DEVICES", dir.path())
+                    .env("PATH", dir.path())
+                    .env(
+                        "CAT",
+                        freefall::options::executable("cat").context("missing cat")?,
+                    )
+                    .current_dir(dir.path());
+                if let Some(latency) = latency {
+                    child.env("FREEFALL_MIC_LATENCY_MS", latency);
+                }
+                let status = child.status().await?;
+                ensure!(
+                    status.success(),
+                    "isolated audio device/latency test failed"
+                );
+                std::fs::remove_file(dir.path().join("pacat.args"))?;
+            }
             return Ok(());
         }
 
@@ -3020,13 +3045,36 @@ esac
         drop(spk_fallback.stdin.take());
         assert!(spk_fallback.wait().await?.success());
 
+        let mut monitor = pulse(PulseStream::Monitor, None)?;
+        assert!(monitor.wait().await?.success());
+
         let logged = std::fs::read_to_string("pacat.args")?;
         let lines: Vec<&str> = logged.lines().collect();
-        assert_eq!(lines.len(), 4);
+        assert_eq!(lines.len(), 5);
         assert!(lines[0].contains("--device=alsa_input.usb-Yeti"));
         assert!(lines[1].contains("--device=alsa_output.usb-DAC"));
         assert!(!lines[2].contains("--device="));
         assert!(!lines[3].contains("--device="));
+        assert!(lines[4].contains("--device=@DEFAULT_MONITOR@"));
+        let mic_latency = match std::env::var("FREEFALL_MIC_LATENCY_MS").ok().as_deref() {
+            Some("20") => "--latency-msec=20",
+            Some("30") => "--latency-msec=30",
+            _ => "--latency-msec=60",
+        };
+        for (line, expected) in lines.into_iter().zip([
+            mic_latency,
+            "--latency-msec=60",
+            mic_latency,
+            "--latency-msec=60",
+            "--latency-msec=60",
+        ]) {
+            assert_eq!(
+                line.split_whitespace()
+                    .filter(|arg| arg.starts_with("--latency-msec="))
+                    .collect::<Vec<_>>(),
+                [expected]
+            );
+        }
         Ok(())
     }
 }

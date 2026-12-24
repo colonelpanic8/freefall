@@ -281,18 +281,27 @@ fn detect_compositor(env: DisplayEnv<'_>) -> Compositor {
 }
 
 pub(crate) fn scale_screen(width: u32, height: u32) -> Result<Screen> {
+    scale_screen_to_height(width, height, 720)
+}
+
+pub(super) fn scale_screen_to_height(
+    width: u32,
+    height: u32,
+    target_height: u32,
+) -> Result<Screen> {
     ensure!(
         (1..=65536).contains(&width) && (1..=65536).contains(&height),
         "Invalid monitor size"
     );
-    let scaled_width = (f64::from(width) * 720.0 / f64::from(height)).round() as u32;
+    let scaled_width =
+        (f64::from(width) * f64::from(target_height) / f64::from(height)).round() as u32;
     ensure!(
         (2..=8192).contains(&scaled_width),
         "Unsupported display aspect ratio"
     );
     Ok(Screen {
         width: scaled_width.next_multiple_of(2),
-        height: 720,
+        height: target_height,
         ink: false,
     })
 }
@@ -2154,8 +2163,12 @@ async fn capture_generic_wayland(
 
 fn rgba_to_rgb(image: &RgbaImage) -> RgbImage {
     let (width, height) = image.dimensions();
+    packed_rgba_to_rgb(image.as_raw(), width, height)
+}
+
+pub(super) fn packed_rgba_to_rgb(rgba: &[u8], width: u32, height: u32) -> RgbImage {
     let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
-    for &[r, g, b, _] in image.as_raw().as_chunks::<4>().0 {
+    for &[r, g, b, _] in rgba.as_chunks::<4>().0 {
         rgb.extend_from_slice(&[r, g, b]);
     }
     RgbImage::from_raw(width, height, rgb).expect("RGB buffer matches RGBA dimensions")
@@ -2184,7 +2197,7 @@ pub(super) fn resize_rgba_to_rgb(image: &RgbaImage, screen: Screen) -> Result<Rg
     })
 }
 
-fn finish_rgb_frame(
+pub(super) fn finish_rgb_frame(
     mut rgb: RgbImage,
     banner: Option<&ActionBanner>,
     encoding: FrameEncoding,

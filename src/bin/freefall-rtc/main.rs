@@ -946,6 +946,26 @@ mod tests {
     }
 
     #[test]
+    fn kde_portal_raw_sizes_encode_and_decode_on_one_track() -> Result<()> {
+        for (width, height) in [(1846, 720), (2460, 960), (2768, 1080)] {
+            let source = image::RgbImage::from_fn(width, height, |x, y| {
+                let vertical = x >= width * 3 / 4;
+                let landscape = (height / 4..height * 3 / 4).contains(&y);
+                image::Rgb([if vertical || landscape { 220 } else { 24 }; 3])
+            });
+            let packet = VideoFrame::from_rgb_image(source)?.to_wire_bytes()?;
+            let bytes = FrameEncoder::new()?.encode_packet(packet)?;
+            let mut decoder = openh264::decoder::Decoder::new()?;
+            let picture = decoder.decode(&bytes)?.context("KDE IDR frame missing")?;
+            assert_eq!(picture.dimensions(), (width as usize, height as usize));
+            let stride = picture.strides().0;
+            assert!(picture.y()[stride * (height as usize / 8) + width as usize / 8] < 50);
+            assert!(picture.y()[stride * (height as usize / 8) + width as usize * 7 / 8] > 180);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn first_h264_frame_decodes_without_prior_state() -> Result<()> {
         let mut codec = FrameEncoder::new()?;
         let rgb_packet = VideoFrame::rgb24(128, 64, vec![128u8; 128 * 64 * 3])?.to_wire_bytes()?;
