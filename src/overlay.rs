@@ -86,8 +86,12 @@ pub(crate) fn reconcile_windows_overlay_rect(
     }
 }
 
+/// An output's name and its logical x, y, width and height.
 #[cfg(target_os = "linux")]
-pub use linux::{Overlay, WaylandOutputs, layer_shell_version};
+pub type LogicalOutput = (String, (i32, i32, u32, u32));
+
+#[cfg(target_os = "linux")]
+pub use linux::{Overlay, WaylandOutputs, layer_shell_version, logical_outputs};
 
 #[cfg(windows)]
 pub use windows_overlay::WinOverlay;
@@ -142,7 +146,7 @@ mod linux {
         zwlr_layer_surface_v1::{self, Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1},
     };
 
-    use super::OutputTarget;
+    use super::{LogicalOutput, OutputTarget};
     use crate::{
         ink::{Ink, View, pixmap_to_bgra_in_place},
         protocol::Screen,
@@ -446,6 +450,25 @@ mod linux {
         })
     }
 
+    /// Names and logical rectangles of the compositor's outputs, from `xdg-output`.
+    pub fn logical_outputs() -> Result<Vec<LogicalOutput>> {
+        let conn = Connection::connect_to_env()?;
+        let (globals, mut queue) = registry_queue_init::<State>(&conn)?;
+        let mut state = State::default();
+        WaylandOutputs::discover(&globals, &mut queue, &mut state)?;
+        Ok(state
+            .outputs
+            .outputs
+            .iter()
+            .filter_map(|output| {
+                let name = output.name.clone()?;
+                let (x, y) = output.logical_pos?;
+                let (width, height) = output.logical_size?;
+                Some((name, (x, y, width, height)))
+            })
+            .collect())
+    }
+
     fn next_animation_deadline(previous: Option<Instant>, now: Instant, end: Instant) -> Instant {
         let step = match previous {
             Some(deadline) if deadline > now => deadline.min(now + FRAME_INTERVAL),
@@ -604,6 +627,10 @@ mod linux {
             overlay.queue.roundtrip(&mut overlay.state)?;
             ensure!(!overlay.state.closed, "Compositor rejected the overlay");
             Ok(overlay)
+        }
+
+        pub fn set_text_areas(&mut self, views: &[View]) {
+            self.ink.set_text_areas(views);
         }
 
         fn redraw_ink(&mut self) -> Result<()> {

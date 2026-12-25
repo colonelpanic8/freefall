@@ -23,6 +23,8 @@ pub(crate) mod dismiss;
 use card::{Card, intersects};
 
 type Point = (f64, f64);
+/// Left, top, width and height of the video region a text card must stay inside.
+type TextArea = (i32, i32, i32, i32);
 
 struct TextEngine {
     font_system: FontSystem,
@@ -809,6 +811,7 @@ pub struct Ink {
     width: i32,
     height: i32,
     typewriter: bool,
+    text_areas: Vec<TextArea>,
     base_raster: Option<Pixmap>,
     // Only compacted cards need separate coverage to distinguish reply erasures from pen erasures.
     base_replies: Option<Pixmap>,
@@ -883,6 +886,7 @@ impl Ink {
             width: width as i32,
             height: height as i32,
             typewriter,
+            text_areas: vec![],
             base_raster: None,
             base_replies: None,
             items: vec![],
@@ -919,7 +923,47 @@ impl Ink {
 
     pub fn reset(&mut self) {
         let typewriter = self.typewriter;
+        let text_areas = std::mem::take(&mut self.text_areas);
         *self = Self::with_typewriter(self.width as u32, self.height as u32, typewriter);
+        self.text_areas = text_areas;
+    }
+
+    /// Keep each text card inside the view its anchor falls in. Without views, cards
+    /// may use the whole canvas.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn set_text_areas(&mut self, views: &[View]) {
+        // Whole pixels inside the view, ignoring float error at a shared edge.
+        const EDGE: f32 = 0.01;
+        self.text_areas = views
+            .iter()
+            .map(|view| {
+                let left = (view.x - EDGE).ceil().max(0.0) as i32;
+                let top = (view.y - EDGE).ceil().max(0.0) as i32;
+                let right = (view.x + view.width + EDGE).floor() as i32;
+                let bottom = (view.y + view.height + EDGE).floor() as i32;
+                (
+                    left,
+                    top,
+                    right.min(self.width) - left,
+                    bottom.min(self.height) - top,
+                )
+            })
+            .filter(|&(_, _, width, height)| width > 0 && height > 0)
+            .collect();
+    }
+
+    /// The area containing `point`, or the nearest one when it falls in a layout gap.
+    fn text_area(&self, (x, y): Point) -> TextArea {
+        let distance = |&(left, top, width, height): &TextArea| {
+            let dx = x - x.clamp(f64::from(left), f64::from(left + width));
+            let dy = y - y.clamp(f64::from(top), f64::from(top + height));
+            dx * dx + dy * dy
+        };
+        self.text_areas
+            .iter()
+            .copied()
+            .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+            .unwrap_or((0, 0, self.width, self.height))
     }
 
     pub fn set_status(&mut self, text: String, tone: Tone) {
@@ -2367,6 +2411,61 @@ mod tests {
             huge_width > 1200,
             "expected huge reply to widen beyond 42% column, got {huge_width}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn replies_stay_on_the_monitor_they_are_anchored_to() -> Result<()> {
+        // A 2560x1440 monitor beside a 1080x1920 one, shared as one 1366x720 video.
+        // Video below y 540 on the left is outside both monitors.
+        let view = |x, width, height| View {
+            x,
+            y: 0.0,
+            width,
+            height,
+            status: false,
+        };
+        let scale = 1366.0 / 3640.0;
+        let views = [
+            view(0.0, 2560.0 * scale, 540.0),
+            view(2560.0 * scale, 1080.0 * scale, 720.0),
+        ];
+        let landscape = Rect::from_ltrb(0.0, 0.0, 960.0, 540.0).unwrap();
+        let portrait = Rect::from_ltrb(961.0, 0.0, 1366.0, 720.0).unwrap();
+        let long = "I can browse, use apps, and draw or explain things on your screen.";
+        let bounds = |ink: &mut Ink, at: &str, text: &str| -> Result<Rect> {
+            ink.reset();
+            ink.apply(&json!({"type":"computer.ink","tool":"text1","points":[at],"size":21.0,"text":text}))?;
+            let [InkItem::Card(card)] = ink.items.as_slice() else {
+                panic!("expected one card");
+            };
+            Ok(card.bounds())
+        };
+
+        let mut ink = Ink::new(1366, 720);
+        let whole_canvas = bounds(&mut ink, "1020,550", long)?;
+        assert!(whole_canvas.left() < portrait.left());
+
+        ink.set_text_areas(&views);
+        for (at, text, monitor) in [
+            ("1020,550", long, portrait),
+            ("1360,715", long, portrait),
+            ("1020,550", &long.repeat(12), portrait),
+            ("140,175", long, landscape),
+            ("940,530", long, landscape),
+            // Gaps go to the nearest monitor instead of being drawn out of sight.
+            ("500,600", long, landscape),
+            ("940,700", long, portrait),
+        ] {
+            let card = bounds(&mut ink, at, text)?;
+            assert!(
+                card.left() >= monitor.left()
+                    && card.top() >= monitor.top()
+                    && card.right() <= monitor.right()
+                    && card.bottom() <= monitor.bottom(),
+                "{at}: {card:?} is outside {monitor:?}"
+            );
+        }
         Ok(())
     }
 

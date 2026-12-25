@@ -172,14 +172,16 @@ impl Renderer {
         target: Option<OutputTarget>,
         typewriter: bool,
     ) -> Result<Self> {
-        Self::wayland_view(screen, target, None, typewriter).await
+        Self::wayland_view(screen, target, None, vec![], typewriter).await
     }
 
-    /// One layer surface per output, each showing its part of the shared video.
+    /// One layer surface per output, each showing its part of the shared video. Text cards
+    /// stay inside one of `text_areas`, or use the whole video when it is empty.
     #[cfg(target_os = "linux")]
     pub async fn wayland_outputs(
         screen: Screen,
         outputs: Vec<(String, View)>,
+        text_areas: Vec<View>,
         typewriter: bool,
     ) -> Result<Self> {
         anyhow::ensure!(!outputs.is_empty(), "No Wayland outputs to share");
@@ -190,6 +192,7 @@ impl Renderer {
                     screen,
                     Some(OutputTarget::Name(name.clone())),
                     Some(view),
+                    text_areas.clone(),
                     typewriter,
                 )
                 .await
@@ -264,6 +267,7 @@ impl Renderer {
         screen: Screen,
         target: Option<OutputTarget>,
         view: Option<View>,
+        text_areas: Vec<View>,
         typewriter: bool,
     ) -> Result<Self> {
         let (renderer, requests) = Self::channel();
@@ -274,7 +278,8 @@ impl Renderer {
             .spawn(move || {
                 match crate::overlay::Overlay::open(screen, target.as_ref(), view, true, typewriter)
                 {
-                    Ok(overlay) => {
+                    Ok(mut overlay) => {
+                        overlay.set_text_areas(&text_areas);
                         if started.send(Ok(())).is_ok()
                             && let Err(e) = runtime.block_on(overlay.run(screen, requests))
                         {
