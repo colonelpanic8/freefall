@@ -939,6 +939,63 @@ impl KeymapLookup {
     }
 }
 
+/// `ei_text.utf8` takes at most 254 bytes per request.
+const MAX_EI_TEXT: usize = 254;
+/// Wayland apps insert text at once but queue key presses, so text sent right after a
+/// shortcut or Enter can overtake it.
+const KEY_SETTLE: Duration = Duration::from_millis(50);
+
+#[derive(Debug, PartialEq, Eq)]
+enum TypeStep {
+    Key {
+        code: u32,
+        shift: Option<u32>,
+        altgr: Option<u32>,
+    },
+    Text(String),
+}
+
+/// Plans how to type `text` before anything is sent, so an unsupported character
+/// cannot leave half of it behind. Text the layout covers is typed as key presses.
+/// Otherwise the whole text goes through `ei_text`, because apps can receive a mix of
+/// keys and text out of order. Enter and Tab are always keys.
+fn type_steps(text: &str, keymap: Option<&KeymapLookup>, ei_text: bool) -> Result<Vec<TypeStep>> {
+    let us_key = |ch: char| keys::key(ch.encode_utf8(&mut [0; 4]));
+    let on_layout = |ch| match keymap {
+        Some(keymap) => keymap.lookup_char(ch).is_some(),
+        None => us_key(ch).is_some(),
+    };
+    let as_text = ei_text && text.chars().any(|ch| !ch.is_control() && !on_layout(ch));
+    let mut steps = Vec::new();
+    for ch in text.chars() {
+        if as_text && !ch.is_control() {
+            match steps.last_mut() {
+                Some(TypeStep::Text(run)) if run.len() + ch.len_utf8() <= MAX_EI_TEXT => {
+                    run.push(ch);
+                }
+                _ => steps.push(TypeStep::Text(ch.into())),
+            }
+        } else if let Some(keymap) = keymap
+            && let Some(stroke) = keymap.lookup_char(ch)
+        {
+            steps.push(TypeStep::Key {
+                code: stroke.evdev_code,
+                shift: stroke.shift.then_some(keymap.shift_evdev),
+                altgr: stroke.altgr.then_some(keymap.altgr_evdev).flatten(),
+            });
+        } else {
+            let (code, shifted) =
+                us_key(ch).with_context(|| format!("Character not in EIS keymap: {ch:?}"))?;
+            steps.push(TypeStep::Key {
+                code,
+                shift: shifted.then_some(42),
+                altgr: None,
+            });
+        }
+    }
+    Ok(steps)
+}
+
 fn read_keymap_fd(fd: &OwnedFd, size: u32) -> Result<String> {
     let dup = fd.try_clone()?;
     let mut file = fs::File::from(dup);
@@ -1027,6 +1084,9 @@ struct EisActor {
     button: Option<EisDeviceSlot>,
     scroll: Option<EisDeviceSlot>,
     keyboard: Option<EisDeviceSlot>,
+    /// Optional: servers older than libei 1.6 have no text device.
+    text: Option<EisDeviceSlot>,
+    last_key: Option<Instant>,
     emulating: Vec<EiDevice>,
     keymap: Option<KeymapLookup>,
     held_buttons: BTreeSet<u32>,
@@ -1040,7 +1100,8 @@ fn eis_capabilities_for(grants: PortalGrants) -> BitFlags<DeviceCapability> {
             DeviceCapability::PointerAbsolute | DeviceCapability::Button | DeviceCapability::Scroll;
     }
     if grants.keyboard {
-        caps |= DeviceCapability::Keyboard;
+        // Binding skips capabilities the server does not advertise.
+        caps |= DeviceCapability::Keyboard | DeviceCapability::Text;
     }
     caps
 }
@@ -1121,6 +1182,12 @@ impl EisActor {
                         });
                     }
                 }
+                if self.grants.keyboard && dev.interface::<ei::Text>().is_some() {
+                    self.text = Some(EisDeviceSlot {
+                        device: dev.clone(),
+                        resumed: false,
+                    });
+                }
                 if self.grants.keyboard && dev.interface::<ei::Keyboard>().is_some() {
                     if let Some(km) = dev.keymap()
                         && let Ok(src) = read_keymap_fd(&km.fd, km.size)
@@ -1140,6 +1207,7 @@ impl EisActor {
                     &mut self.button,
                     &mut self.scroll,
                     &mut self.keyboard,
+                    &mut self.text,
                 ]
                 .into_iter()
                 .flatten()
@@ -1156,6 +1224,7 @@ impl EisActor {
                     &mut self.button,
                     &mut self.scroll,
                     &mut self.keyboard,
+                    &mut self.text,
                 ]
                 .into_iter()
                 .flatten()
@@ -1172,6 +1241,7 @@ impl EisActor {
                     &mut self.button,
                     &mut self.scroll,
                     &mut self.keyboard,
+                    &mut self.text,
                 ] {
                     if slot.as_ref().is_some_and(|s| s.device == removed.device) {
                         *slot = None;
@@ -1200,6 +1270,7 @@ impl EisActor {
             ei::keyboard::KeyState::Released
         };
         kb.key(code, state);
+        self.last_key = Some(Instant::now());
         slot.device.device().frame(self.connection.serial(), ts);
         self.connection
             .flush()
@@ -1210,6 +1281,27 @@ impl EisActor {
             self.held_keys.remove(&code);
         }
         Ok(())
+    }
+
+    fn send_text(&mut self, text: &str) -> Result<()> {
+        // The actor has a thread of its own, so a short sleep holds up nothing else.
+        if let Some(wait) = self
+            .last_key
+            .and_then(|sent| KEY_SETTLE.checked_sub(sent.elapsed()))
+        {
+            thread::sleep(wait);
+        }
+        let ts = self.timestamp_us();
+        let slot = self.text.as_ref().context("EIS text device unavailable")?;
+        slot.ensure_emulating(&mut self.emulating, &self.connection, &mut self.sequence)?;
+        slot.device
+            .interface::<ei::Text>()
+            .context("EIS text interface missing")?
+            .utf8(text);
+        slot.device.device().frame(self.connection.serial(), ts);
+        self.connection
+            .flush()
+            .map_err(|e| anyhow!("EIS flush failed: {e}"))
     }
 
     fn handle_command(&mut self, cmd: EisCommand) {
@@ -1343,25 +1435,14 @@ impl EisActor {
             }
             EisCommand::TypeText { text, reply } => {
                 let res = (|| -> Result<()> {
-                    for ch in text.chars() {
-                        let stroke = if let Some(km) = &self.keymap {
-                            km.lookup_char(ch)
-                        } else {
-                            None
-                        };
-                        let (evdev, shift_mod, altgr_mod) = if let Some(stroke) = stroke {
-                            let shift_code = self.keymap.as_ref().map_or(42, |k| k.shift_evdev);
-                            let altgr_code = self.keymap.as_ref().and_then(|k| k.altgr_evdev);
-                            (
-                                stroke.evdev_code,
-                                stroke.shift.then_some(shift_code),
-                                stroke.altgr.then_some(altgr_code).flatten(),
-                            )
-                        } else {
-                            let s = ch.to_string();
-                            let (code, shifted) = keys::key(&s)
-                                .with_context(|| format!("Character not in EIS keymap: {ch:?}"))?;
-                            (code, shifted.then_some(42), None)
+                    let ei_text = self.text.as_ref().is_some_and(|slot| slot.resumed);
+                    for step in type_steps(&text, self.keymap.as_ref(), ei_text)? {
+                        let (evdev, shift_mod, altgr_mod) = match step {
+                            TypeStep::Key { code, shift, altgr } => (code, shift, altgr),
+                            TypeStep::Text(run) => {
+                                self.send_text(&run)?;
+                                continue;
+                            }
                         };
                         if let Some(m) = altgr_mod {
                             self.send_key(m, true)?;
@@ -1511,6 +1592,8 @@ async fn run_eis_actor(
             button: None,
             scroll: None,
             keyboard: None,
+            text: None,
+            last_key: None,
             emulating: Vec::new(),
             keymap: None,
             held_buttons: BTreeSet::new(),
@@ -2370,6 +2453,103 @@ mod tests {
         timeout(Duration::from_secs(1), local.run_until(scenario)).await?
     }
 
+    #[tokio::test]
+    async fn eis_types_missing_characters_through_the_text_device() -> Result<()> {
+        use reis::{PendingRequestResult::Request, eis, handshake::EisHandshaker};
+        use tokio::task::{LocalSet, spawn_local, yield_now};
+
+        async fn next(server: &eis::Context) -> Result<eis::Request> {
+            loop {
+                match server.pending_request() {
+                    Some(Request(request)) => return Ok(request),
+                    Some(_) => bail!("invalid EIS request"),
+                    None => {}
+                }
+                while server.read()? == 0 {
+                    yield_now().await;
+                }
+            }
+        }
+
+        let scenario = async {
+            let (client, peer) = UnixStream::pair()?;
+            let server = eis::Context::new(peer)?;
+            let mut handshake = EisHandshaker::new(&server, 1);
+            let (tx, rx) = mpsc::channel(1);
+            let (ready_tx, ready) = oneshot::channel();
+            spawn_local(run_eis_actor(
+                client.into(),
+                PortalGrants {
+                    pointer: false,
+                    keyboard: true,
+                },
+                None,
+                StreamGeometry::default(),
+                rx,
+                ready_tx,
+            ));
+            let connection = loop {
+                if let Some(response) = handshake.handle_request(next(&server).await?)? {
+                    break response.connection;
+                }
+            };
+            let seat = connection.seat(1);
+            seat.capability(1, "ei_keyboard");
+            seat.capability(2, "ei_text");
+            seat.done();
+            server.flush()?;
+            while !matches!(
+                next(&server).await?,
+                eis::Request::Seat(_, eis::seat::Request::Bind { capabilities: 3 })
+            ) {}
+            // KWin offers text on a device of its own.
+            let text = seat.device(1);
+            text.device_type(eis::device::DeviceType::Virtual);
+            text.interface::<eis::Text>(1);
+            text.done();
+            text.resumed(2);
+            let keyboard = seat.device(1);
+            keyboard.device_type(eis::device::DeviceType::Virtual);
+            keyboard.interface::<eis::Keyboard>(1);
+            keyboard.done();
+            keyboard.resumed(3);
+            server.flush()?;
+            ready.await??;
+
+            for text in ["b", "a語é\n"] {
+                let (reply, done) = oneshot::channel();
+                tx.send(EisCommand::TypeText {
+                    text: text.into(),
+                    reply,
+                })
+                .await?;
+                done.await??;
+            }
+
+            let mut sent = Vec::new();
+            while sent.len() < 10 {
+                match next(&server).await? {
+                    eis::Request::Keyboard(_, eis::keyboard::Request::Key { key, .. }) => {
+                        sent.push(key.to_string());
+                    }
+                    eis::Request::Text(_, eis::text::Request::Utf8 { text }) => sent.push(text),
+                    eis::Request::Device(_, eis::device::Request::Frame { .. }) => {
+                        sent.push("frame".into());
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(
+                sent,
+                [
+                    "48", "frame", "48", "frame", "a語é", "frame", "28", "frame", "28", "frame"
+                ]
+            );
+            Ok(())
+        };
+        timeout(Duration::from_secs(5), LocalSet::new().run_until(scenario)).await?
+    }
+
     #[test]
     fn copy_video_frame_handles_bgra_bgrx_rgb_and_padded_stride() -> Result<()> {
         // 2x2 BGRA with padded stride of 12 bytes (row_bytes = 8, 4 bytes padding)
@@ -2607,6 +2787,63 @@ mod tests {
     }
 
     #[test]
+    fn typing_uses_keys_unless_the_layout_lacks_a_character() -> Result<()> {
+        let key = |code, shift: Option<u32>| TypeStep::Key {
+            code,
+            shift,
+            altgr: None,
+        };
+        let us = layout("pc+us")?;
+        assert_eq!(
+            type_steps("aA!", Some(&us), true)?,
+            [
+                key(30, None),
+                key(30, Some(us.shift_evdev)),
+                key(2, Some(us.shift_evdev)),
+            ]
+        );
+        let mixed = type_steps("source 日本語\nok", Some(&us), true)?;
+        assert!(
+            matches!(
+                mixed.as_slice(),
+                [TypeStep::Text(first), TypeStep::Key { .. }, TypeStep::Text(second)]
+                    if first == "source 日本語" && second == "ok"
+            ),
+            "{mixed:?}"
+        );
+        // Text the layout covers is typed the same with or without a text device.
+        let ascii: String = (' '..='~').collect();
+        assert_eq!(
+            type_steps(&ascii, Some(&us), true)?,
+            type_steps(&ascii, Some(&us), false)?
+        );
+        // Latin letters are not on a Russian layout, so US positions would type Cyrillic.
+        assert_eq!(
+            type_steps("ok", Some(&layout("pc+ru")?), true)?,
+            [TypeStep::Text("ok".into())]
+        );
+        assert_eq!(type_steps("a", None, true)?, [key(30, None)]);
+
+        let emoji = "👩‍💻".repeat(100);
+        let runs = type_steps(&emoji, Some(&us), true)?;
+        let runs: Vec<_> = runs
+            .iter()
+            .map(|step| match step {
+                TypeStep::Text(run) => run.as_str(),
+                TypeStep::Key { .. } => panic!("{step:?}"),
+            })
+            .collect();
+        assert!(runs.iter().all(|run| run.len() <= MAX_EI_TEXT));
+        assert_eq!(runs.concat(), emoji);
+
+        // Without a text device the whole string is refused before any key is sent.
+        let err = type_steps("a語", Some(&us), false).unwrap_err();
+        assert_eq!(err.to_string(), "Character not in EIS keymap: '語'");
+        assert!(type_steps("\u{7}", Some(&us), true).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn chord_letters_follow_the_active_layout() -> Result<()> {
         const KEY_A: u32 = 30;
         const KEY_Q: u32 = 16;
@@ -2723,6 +2960,9 @@ mod tests {
 
         let kb_caps = eis_capabilities_for(keyboard);
         assert!(kb_caps.contains(DeviceCapability::Keyboard));
+        assert!(
+            kb_caps.contains(DeviceCapability::Text) && !ptr_caps.contains(DeviceCapability::Text)
+        );
         assert!(!kb_caps.contains(DeviceCapability::PointerAbsolute));
         assert!(!kb_caps.contains(DeviceCapability::Button));
         assert!(!kb_caps.contains(DeviceCapability::Scroll));
