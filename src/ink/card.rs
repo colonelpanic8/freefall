@@ -16,6 +16,7 @@ pub(super) struct Card {
     size: f32,
     pad_y: f32,
     color: Color,
+    area: TextArea,
     lines: Vec<ShapedLine>,
     reveal: Vec<LineSchedule>,
     width: f32,
@@ -26,13 +27,14 @@ pub(super) struct Card {
 }
 
 impl Card {
-    fn new(anchor: Point, size: f32, padding: f32, color: Color) -> Self {
+    fn new(anchor: Point, size: f32, padding: f32, color: Color, area: TextArea) -> Self {
         Self {
             anchor,
             last_input_y: anchor.1,
             size,
             pad_y: (size * padding).round(),
             color,
+            area,
             lines: vec![],
             reveal: vec![],
             width: 0.0,
@@ -56,11 +58,11 @@ impl Card {
     ) -> Result<Option<Self>> {
         // Shape at the same readable desktop size as X11 callouts, then place
         // the whole card (including shadow) in the box in video coordinates.
-        let mut card = Self::new((0., 0.), 17., 0.5, color);
-        card.is_reply = false;
         let width = (area.width() / scale).min(480.) as i32;
         let height = (area.height() / scale) as i32;
-        card.shape(text.trim(), width, height, false)?;
+        let mut card = Self::new((0., 0.), 17., 0.5, color, (0, 0, width, height));
+        card.is_reply = false;
+        card.shape(text.trim(), false)?;
         // Leave prose and anything that would shrink below 12 desktop
         // pixels to the floating reply window.
         if card.lines.len() > 2 || card.size * card.placement.sx < 12. {
@@ -93,22 +95,24 @@ impl Card {
         self.width + 2.0 * self.pad_x()
     }
 
-    fn place(&mut self, w: f32, h: f32) {
+    fn place(&mut self) {
+        let (left, top, w, h) = self.area;
+        let (left, top, w, h) = (left as f32, top as f32, w as f32, h as f32);
         let width = self.total_width();
         let height = self.height(self.lines.len()) + shadow_depth(self.size);
         let room = if self.lines.len() == 1 {
-            (h - self.anchor.1 as f32).max(20.0).min(h)
+            (h - (self.anchor.1 as f32 - top)).max(20.0).min(h)
         } else {
             h
         };
         let scale = 1.0_f32.min(room / height).min(w / width);
-        let x = (self.anchor.0.round() as f32 - self.pad_x() * scale)
+        let x = (self.anchor.0.round() as f32 - left - self.pad_x() * scale)
             .min(w - width * scale)
             .max(0.0);
-        let y = (self.anchor.1.round() as f32)
+        let y = (self.anchor.1.round() as f32 - top)
             .min(h - height * scale)
             .max(0.0);
-        self.placement = Transform::from_translate(x, y).pre_scale(scale, scale);
+        self.placement = Transform::from_translate(left + x, top + y).pre_scale(scale, scale);
     }
 
     pub(super) fn bounds(&self) -> Rect {
@@ -135,6 +139,7 @@ impl Card {
         let bottom = self.placement.ty + self.height(self.lines.len()) * self.placement.sy;
         let next = self.last_input_y + 1.8 * f64::from(self.line_height());
         self.color == other.color
+            && self.area == other.area
             && (self.size - other.size).abs() <= self.size * 0.25
             && other.anchor.1 > self.last_input_y
             && other.anchor.1 <= f64::from(bottom).max(next)
@@ -150,7 +155,8 @@ impl Card {
         self.erasers.len()
     }
 
-    fn shape(&mut self, text: &str, w: i32, h: i32, animate: bool) -> Result<()> {
+    fn shape(&mut self, text: &str, animate: bool) -> Result<()> {
+        let (_, _, w, h) = self.area;
         let available = (w - 2 * self.pad_x() as i32).max(1);
         let compact_wrap = if w >= DESKTOP_WIDTH {
             available.min((w as f32 * 0.42) as i32).max(1)
@@ -167,7 +173,7 @@ impl Card {
         }
         self.width = self.width.max(shaped.width);
         self.lines.extend(shaped.lines);
-        self.place(w as f32, h as f32);
+        self.place();
         Ok(())
     }
 
@@ -457,8 +463,8 @@ impl Ink {
         let size = (size as f32)
             .min(self.width.min(self.height) as f32 / 2.0)
             .max(1.0);
-        let mut new = Card::new(anchor, size, padding, color);
-        new.shape(text, self.width, self.height, now.is_some())?;
+        let mut new = Card::new(anchor, size, padding, color, self.text_area(anchor));
+        new.shape(text, now.is_some())?;
         if self.can_stack
             && let Some(InkItem::Card(card)) = self.items.last_mut()
             && card.erasers.is_empty()
@@ -466,11 +472,11 @@ impl Ink {
         {
             let old_len = card.lines.len();
             if card.size != size {
-                card.shape(text, self.width, self.height, now.is_some())?;
+                card.shape(text, now.is_some())?;
             } else {
                 card.width = card.width.max(new.width);
                 card.lines.append(&mut new.lines);
-                card.place(self.width as f32, self.height as f32);
+                card.place();
             }
             if let Some(now) = now {
                 card.schedule_reveal(old_len, now);
