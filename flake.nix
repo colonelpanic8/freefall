@@ -55,6 +55,7 @@
               ./examples
               ./tests/input.rs
               ./tests/x11_private.rs
+              ./vendor/winit
             ];
           };
           cargoLock.lockFile = ./Cargo.lock;

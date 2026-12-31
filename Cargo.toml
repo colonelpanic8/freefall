@@ -159,3 +159,7 @@ embed-resource = "3"
 half = "2"
 tokio = { version = "1", features = ["test-util"] }
 
+# winit 0.30.13 plus rust-windowing/winit#4847, which lets the fixed-size bar resize while the
+# compositor reports it as tiled. Drop this once a 0.30.x release has the fix.
+[patch.crates-io]
+winit = { path = "vendor/winit" }
