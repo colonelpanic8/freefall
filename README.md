@@ -270,7 +270,7 @@ nix run . -- --mode linux --mic --interactive --timeout 300
 
 Wait for `[READY]`, switch to the window you want help with, and speak (*“What am I looking at?”*, *“Show me where to click”*) or type in the terminal.
 
-- On Linux and Windows, add `--system-audio` to share playback from the default output (PulseAudio/PipeWire-Pulse monitor via `pacat` on Linux, WASAPI loopback on Windows). With both mic and system audio enabled, Freefall offers two Opus tracks and falls back to voice-activity switching if the server accepts one.
+- On Linux and Windows, add `--system-audio` to share playback from the default output (PulseAudio/PipeWire-Pulse monitor via `pacat` on Linux, WASAPI loopback on Windows). With both mic and system audio enabled, Freefall offers two Opus tracks and mixes them if the server accepts one, with system audio at half level while you speak.
 - Interactive commands: `/overlay off` and `/overlay on` hide/restore ink locally (keeping drawings received while hidden), `/clear` erases ink, and `/quit`, `EOF`, or `Ctrl+C` disconnects. Default terminal timeout is 35s (unlimited in `--bar` and `--ui`). Add `--no-overlay` to let Skydive draw directly inside a paint app.
 - The native Rust transport emits `[SKYDIVE TEXT]`, `[SKYDIVE CLEAR]`, and `[DISCONNECTED]` on stdout for scripts and wrappers. Pass `--speak-labels` for optional local speech readback (`espeak-ng` on Linux, Windows Speech API on Windows). On Windows, labels play through the selected `--speaker-device` when SAPI exposes that device, with the default speaker as a fallback.
 

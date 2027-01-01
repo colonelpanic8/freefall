@@ -66,7 +66,7 @@ The 16 KiB budget applies only to the shortcut list and is set by Freefall. In o
 | Audio | Send/receive Opus negotiated as `opus/48000/2`. The Rust source sends 20 ms frames from mono PCM, an input WAV or silence. With both desktop inputs enabled (Linux or Windows) it also offers a send-only `system-audio` track. |
 | Commands | A pre-negotiated ordered SCTP channel with ID 0 and an empty label, matching `transport.dcid`. Messages use UTF-8 JSON except for binary history pages when task memory is enabled. |
 
-In a live test the server answered `sendrecv` for the primary audio section and `inactive` for the second. In that case Freefall selects a single source per frame. It buffers 100 ms of microphone audio to preserve speech onset and holds microphone priority for 400 ms after the last positive detection. Detection runs locally on the microphone only.
+In a live test the server answered `sendrecv` for the primary audio section and `inactive` for the second. In that case Freefall sends system audio on the accepted track and, during speech, mixes the microphone over it with system audio at half level. It buffers 100 ms of microphone audio to preserve speech onset and keeps the microphone in the mix for 400 ms after the last positive detection. Detection runs locally on the microphone only.
 
 A remote audio track and `sendrecv` SDP do not establish that speech was sent. The live voice tests received ink responses with zero incoming audio packets. A local loopback test independently verifies decoding and playback. `--speak-labels` is optional local synthesis.
 
