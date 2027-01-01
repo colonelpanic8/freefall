@@ -2,6 +2,11 @@
 
 All notable changes to Freefall are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+- With the microphone and system audio both on, Skydive keeps hearing system audio while you speak. It plays at half level instead of cutting out.
+
 ## [0.28.0]
 
 ### Added

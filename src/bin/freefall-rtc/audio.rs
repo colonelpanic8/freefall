@@ -1489,13 +1489,13 @@ impl MicPriority {
         };
         if speech {
             self.hold = Self::HOLD_FRAMES;
-            delayed
         } else if self.hold > 0 {
             self.hold -= 1;
-            delayed
         } else {
-            desktop
+            return desktop;
         }
+        // Playback continues at half level so that the words stay clear.
+        std::array::from_fn(|i| delayed[i].saturating_add(desktop[i] / 2))
     }
 }
 
@@ -2105,7 +2105,7 @@ impl Audio {
                 [] => bail!("Server declined all offered audio inputs"),
                 [_] if tracks.len() == 1 => return Ok(tracks),
                 [index] => {
-                    log("[AUDIO] One track accepted. Speech takes priority over system audio.");
+                    log("[AUDIO] One track accepted. System audio is quieter during speech.");
                     self.sources = vec![Source::MicPriority];
                     return Ok(vec![tracks.remove(*index)]);
                 }
@@ -2537,25 +2537,33 @@ while "$CAT" "$source.pcm"; do "$SLEEP" 0.095; done
 
     #[cfg(any(target_os = "linux", windows))]
     #[test]
-    fn priority_preserves_onset_and_pauses_then_restores_playback() {
+    fn priority_preserves_onset_and_keeps_playback_under_speech() {
         let mut selector = MicPriority::default();
         let desktop = [1234; FRAME];
         for _ in 0..10 {
             assert_eq!(selector.select([0; FRAME], desktop, false), desktop);
         }
         let mic = [-456; FRAME];
+        let mixed = [-456 + 1234 / 2; FRAME];
         for _ in 0..MicPriority::PREROLL_FRAMES {
             assert_eq!(selector.route(false, mic, desktop), desktop);
         }
-        assert_eq!(selector.route(true, mic, desktop), mic);
+        assert_eq!(selector.route(true, mic, desktop), mixed);
         for _ in 0..10 {
-            assert_eq!(selector.route(false, mic, desktop), mic);
+            assert_eq!(selector.route(false, mic, desktop), mixed);
         }
-        assert_eq!(selector.route(true, mic, desktop), mic);
+        assert_eq!(selector.route(true, mic, desktop), mixed);
         for _ in 0..MicPriority::HOLD_FRAMES {
-            assert_eq!(selector.route(false, mic, desktop), mic);
+            assert_eq!(selector.route(false, mic, desktop), mixed);
         }
         assert_eq!(selector.route(false, mic, desktop), desktop);
+
+        // Loud speech over loud playback clips instead of wrapping.
+        let loud = [i16::MAX; FRAME];
+        for _ in 0..MicPriority::PREROLL_FRAMES {
+            selector.route(false, loud, loud);
+        }
+        assert_eq!(selector.route(true, loud, loud), loud);
     }
 
     #[cfg(any(target_os = "linux", windows))]
