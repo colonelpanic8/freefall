@@ -37,6 +37,11 @@
     <category>Utility</category>
   </categories>
   <releases>
+    <release version="0.29.0" date="2027-01-02">
+      <description>
+        <p>The control bar can end idle sessions from Settings, with a countdown before it disconnects.</p>
+      </description>
+    </release>
     <release version="0.28.0" date="2026-12-31">
       <description>
         <p>On Umbriel, the control bar can hide in the system tray, clicks land correctly on rotated or flipped outputs, and the DMS launcher opens.</p>

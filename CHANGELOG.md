@@ -2,7 +2,7 @@
 
 All notable changes to Freefall are documented in this file.
 
-## [Unreleased]
+## [0.29.0]
 
 ### Added
 - The control bar can end idle sessions from **Settings → General → End when idle** or `idle_timeout` in `config.toml`. It was previously only available as `--idle-timeout`. The bar now counts down before it disconnects, with a **Keep going** button.

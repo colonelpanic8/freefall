@@ -6,10 +6,10 @@
 ; install directory to PATH with clean removal on uninstall.
 
 #ifndef AppVersion
-  #define AppVersion "0.28.0"
+  #define AppVersion "0.29.0"
 #endif
 #ifndef NumericVersion
-  #define NumericVersion "0.28.0.0"
+  #define NumericVersion "0.29.0.0"
 #endif
 #ifndef BinDir
   #define BinDir "..\..\target\x86_64-pc-windows-msvc\release"
