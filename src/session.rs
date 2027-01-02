@@ -354,10 +354,15 @@ pub enum SessionEvent {
     ActionsPaused(bool),
     /// Desktop actions are waiting for the person at the computer.
     LocalInput(bool),
+    /// When an idle session will disconnect, or `None` once activity resumes.
+    IdleEnding(Option<Instant>),
     OverlayVisible(bool),
     MicLevel(f32),
     Cleared,
 }
+
+/// How long before an idle disconnect the bar warns about it.
+const IDLE_NOTICE: Duration = Duration::from_secs(15);
 
 struct Freshness {
     capture: Capture,
@@ -670,7 +675,7 @@ pub(crate) fn clear_speech(transport: Transport) {
 
 impl Session<'_> {
     fn touch(&self) {
-        if self.opts.idle_timeout.is_some()
+        if self.opts.idle_timeout().is_some()
             && let Some(last) = self.last_activity.lock().unwrap().as_mut()
         {
             *last = tokio::time::Instant::now();
@@ -684,16 +689,19 @@ impl Session<'_> {
     // This future belongs to just one session. Returning uses the ordinary
     // disconnect path, including release of held input and the desktop overlay.
     async fn idle_disconnect(&self) -> Result<()> {
-        let Some(seconds) = self.opts.idle_timeout else {
+        let Some(seconds) = self.opts.idle_timeout() else {
             return std::future::pending().await;
         };
         self.ready.subscribe().wait_for(|ready| *ready).await?;
         self.touch();
         let limit = Duration::from_secs(u64::from(seconds));
+        let notice = IDLE_NOTICE.min(limit / 2);
+        let mut warned = false;
         loop {
             let last = *self.last_activity.lock().unwrap();
-            let deadline = last.unwrap_or_else(tokio::time::Instant::now) + limit;
-            if deadline <= tokio::time::Instant::now() {
+            let now = tokio::time::Instant::now();
+            let deadline = last.unwrap_or(now) + limit;
+            if deadline <= now {
                 let reason = format!("Disconnected after {seconds}s of inactivity");
                 self.disconnected(&reason);
                 self.notify(SessionEvent::Status {
@@ -702,7 +710,21 @@ impl Session<'_> {
                 });
                 return Ok(());
             }
-            tokio::time::sleep_until(deadline).await;
+            let warn_at = deadline - notice;
+            let warning = now >= warn_at;
+            if warning != warned {
+                warned = warning;
+                self.notify(SessionEvent::IdleEnding(
+                    warning.then(|| deadline.into_std()),
+                ));
+            }
+            // Poll during the warning so activity withdraws it promptly.
+            let wake = if warning {
+                deadline.min(now + Duration::from_millis(250))
+            } else {
+                warn_at
+            };
+            tokio::time::sleep_until(wake).await;
         }
     }
 
@@ -1442,7 +1464,7 @@ impl Session<'_> {
                             // A streamed command can span a pause or directive change.
                             // Deltas may omit the command type, including for waits.
                             if (self.planner.is_some()
-                                || self.opts.idle_timeout.is_some()
+                                || self.opts.idle_timeout().is_some()
                                 || self.opts.can_pause_actions()
                                 || self.takeover.is_some())
                                 && matches!(update["op"].as_str(), Some("begin" | "delta"))
@@ -1476,7 +1498,7 @@ impl Session<'_> {
                             });
                         let cmd = &update["command"];
                         let kind = cmd["type"].as_str().unwrap_or_default();
-                        let working = self.opts.idle_timeout.is_some()
+                        let working = self.opts.idle_timeout().is_some()
                             && !matches!(kind, "computer.wait" | "computer.sleep");
                         if working {
                             self.set_working(true);
@@ -2088,7 +2110,7 @@ impl Session<'_> {
             result = self.watch_local_input() => result,
             Some(result) = futures_util::future::OptionFuture::from(planning) => result,
             result = self.startup(), if self.opts.transport()==Transport::Rust => result,
-            result = self.idle_disconnect(), if self.opts.idle_timeout.is_some() => result,
+            result = self.idle_disconnect(), if self.opts.idle_timeout().is_some() => result,
             result = self.terminal(renderer), if self.opts.interactive => result,
             result = control_fut, if has_control => result,
         }
@@ -3324,6 +3346,37 @@ mod tests {
                 SessionEvent::Status { text, tone: Tone::Info } if text.contains("inactivity")
             ))
         );
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_warning_precedes_the_disconnect_and_clears_on_activity() -> Result<()> {
+        let opts = Options::parse_from(["freefall", "--bar", "--idle-timeout", "60"]);
+        let trace = Trace::default();
+        let backend = Backend::open(&opts).await?;
+        let (session, _events, _peer) = pair(&opts, &trace, &backend.capture);
+        let (tx, mut log) = mpsc::unbounded_channel();
+        let session = session.with_observer(tx);
+        session.ready.send_replace(true);
+        let run = session.idle_disconnect();
+        tokio::pin!(run);
+
+        assert!(timeout(Duration::from_secs(44), &mut run).await.is_err());
+        assert!(log.try_recv().is_err());
+        assert!(timeout(Duration::from_secs(2), &mut run).await.is_err());
+        assert!(matches!(
+            log.try_recv(),
+            Ok(SessionEvent::IdleEnding(Some(_)))
+        ));
+        session.touch();
+        assert!(timeout(Duration::from_secs(1), &mut run).await.is_err());
+        assert!(matches!(log.try_recv(), Ok(SessionEvent::IdleEnding(None))));
+
+        timeout(Duration::from_secs(60), &mut run).await??;
+        assert!(matches!(
+            log.try_recv(),
+            Ok(SessionEvent::IdleEnding(Some(_)))
+        ));
         Ok(())
     }
 

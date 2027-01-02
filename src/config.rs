@@ -292,6 +292,8 @@ pub struct ConfigFile {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub idle_timeout: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub context: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wake_word: Option<WakeWordSetting>,
@@ -376,6 +378,10 @@ impl ConfigFile {
                 "Use a positive, finite timeout"
             );
         }
+        ensure!(
+            self.idle_timeout != Some(0),
+            "Use a positive idle_timeout, or remove it to turn it off"
+        );
         if let Some(monitors) = &self.monitors {
             monitors.validate()?;
         }
@@ -716,6 +722,7 @@ mod tests {
             reasoning_effort: Some("medium".into()),
             fps: Some(15.0),
             timeout: Some(120.0),
+            idle_timeout: Some(180),
             context: Some("Be brief.".into()),
             wake_word: None,
             planner: Some(PlannerConfig {
@@ -817,6 +824,12 @@ mod tests {
             ..Default::default()
         };
         assert!(bad_timeout.validate().is_err());
+
+        let bad_idle_timeout = ConfigFile {
+            idle_timeout: Some(0),
+            ..Default::default()
+        };
+        assert!(bad_idle_timeout.validate().is_err());
 
         let bad_mic_device = ConfigFile {
             mic_device: Some("bad\ndevice".into()),

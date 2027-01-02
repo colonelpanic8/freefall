@@ -245,7 +245,7 @@ freefall.exe --mode windows --bar
 - Pass `--bar-theme dark` for dark mode (or switch live in **Settings**).
 - For square corners on Linux or Windows, set `bar_corner_radius = 0` at the top level of `config.toml` and click **Reload** in **Settings**. Use a whole number from 0 to 25 logical pixels. The default of 25 gives the collapsed bar fully rounded ends. The expanded bar uses the same radius. Controls keep their own shapes.
 
-Add `--idle-timeout 180` to disconnect after three minutes of inactivity and leave the bar ready to reconnect. The timer starts when the session connects. Speech in either direction, input in the bar, messages and Skydive actions restart it. The countdown pauses while an action runs. Screen updates, shared system audio and wait commands do not extend the session. Speech detection runs locally on existing audio streams and works with Wake off.
+To disconnect after three minutes of inactivity and leave the bar ready to reconnect, set **Settings → General → End when idle** to 180 seconds, add `idle_timeout = 180` to `config.toml`, or pass `--idle-timeout 180`. Changes apply on the next connection. The bar counts down the last 15 seconds (or the last half of a shorter timeout), and **Keep going** restarts the timer. The timer starts when the session connects. Speech in either direction, input in the bar, messages and Skydive actions restart it. The countdown pauses while an action runs. Screen updates, shared system audio and wait commands do not extend the session. Speech detection runs locally on existing audio streams and works with Wake off.
 
 The idle timer is disabled by default. If you also set `--timeout`, it still limits the total session length.
 
