@@ -852,6 +852,7 @@ pub struct SettingsEditor {
     pub reasoning_effort: String,
     pub fps: f64,
     pub timeout_text: String,
+    pub idle_timeout_text: String,
     pub auto_connect: bool,
     pub overlay: bool,
     pub typewriter: Option<bool>,
@@ -928,6 +929,10 @@ impl SettingsEditor {
                 .unwrap_or_else(|| crate::config::DEFAULT_REASONING_EFFORT.to_owned()),
             fps: cfg.fps.unwrap_or(crate::config::DEFAULT_FPS),
             timeout_text: cfg.timeout.map(format_compact_number).unwrap_or_default(),
+            idle_timeout_text: cfg
+                .idle_timeout
+                .map(|seconds| seconds.to_string())
+                .unwrap_or_default(),
             auto_connect: cfg.auto_connect.unwrap_or(false),
             overlay: cfg.overlay.unwrap_or(true),
             typewriter: cfg.typewriter,
@@ -987,6 +992,12 @@ impl SettingsEditor {
                 .parse()
                 .map_err(|_| anyhow::anyhow!("Timeout must be a positive number of seconds"))?;
             Some(parsed)
+        };
+        let idle_timeout = match self.idle_timeout_text.trim() {
+            "" => None,
+            text => Some(text.parse::<u32>().ok().filter(|s| *s > 0).context(
+                "End when idle must be a whole number of seconds, or blank to turn it off",
+            )?),
         };
         let fps = if let Some(orig) = base.fps {
             if (self.fps - orig).abs() < 1e-9 {
@@ -1109,6 +1120,7 @@ impl SettingsEditor {
             ),
             fps,
             timeout,
+            idle_timeout,
             context,
             wake_word,
             planner: merge_setting(
@@ -1580,6 +1592,7 @@ pub struct BarState {
     pub windows_monitors: Vec<WindowsMonitorInfo>,
     action_control: ActionControl,
     local_input: bool,
+    idle_ends_at: Option<Instant>,
     pub status_line: String,
     pub status_tone: Tone,
     pub pane: Option<BarPane>,
@@ -1675,6 +1688,7 @@ impl BarState {
             windows_monitors: Vec::new(),
             action_control: ActionControl::Running,
             local_input: false,
+            idle_ends_at: None,
             status_line,
             status_tone: Tone::Info,
             pane: None,
@@ -2560,6 +2574,7 @@ impl BarState {
             SessionEvent::State(state) => {
                 let was_active = self.is_active();
                 self.connection = state;
+                self.idle_ends_at = None;
                 match state {
                     ConnectionState::Connecting => {
                         self.live_planner
@@ -2707,6 +2722,9 @@ impl BarState {
             }
             SessionEvent::LocalInput(active) => {
                 self.local_input = active && self.connection == ConnectionState::Connected;
+            }
+            SessionEvent::IdleEnding(at) => {
+                self.idle_ends_at = at.filter(|_| self.connection == ConnectionState::Connected);
             }
             SessionEvent::Cleared => {
                 self.push_log(LogKind::Status, "Overlay cleared");
@@ -5048,11 +5066,10 @@ const BAR_INPUT_THROTTLE: Duration = Duration::from_millis(250);
 
 fn should_emit_bar_input(
     connection: ConnectionState,
-    idle_timeout: Option<u32>,
     last: &mut Option<Instant>,
     now: Instant,
 ) -> bool {
-    if idle_timeout.is_none() || connection != ConnectionState::Connected {
+    if connection != ConnectionState::Connected {
         return false;
     }
     if last.is_some_and(|prev| now.saturating_duration_since(prev) < BAR_INPUT_THROTTLE) {
@@ -5712,6 +5729,39 @@ impl BarApp {
         }
     }
 
+    fn idle_notice(&mut self, ui: &mut egui::Ui, now: Instant) {
+        let Some(ends_at) = self.state.idle_ends_at else {
+            return;
+        };
+        let p = self.palette;
+        let seconds = ends_at
+            .saturating_duration_since(now)
+            .as_secs_f32()
+            .ceil()
+            .max(1.0);
+        ui.ctx().request_repaint_after(Duration::from_millis(250));
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!("No activity. Ending in {seconds:.0}s"))
+                    .size(12.0)
+                    .color(p.amber),
+            );
+            let keep = button(
+                ui,
+                "Keep going",
+                p.secondary_tint(),
+                Lead::None,
+                true,
+                ButtonSpec::CHIP,
+            )
+            .on_hover_text("Restart the idle timer. Speaking or typing here does the same.");
+            if keep.clicked() {
+                self.state.idle_ends_at = None;
+                self.dispatch(BarAction::BarInput);
+            }
+        });
+    }
+
     fn pause_controls(&mut self, ui: &mut egui::Ui, expanded: bool) {
         if self.state.connection != ConnectionState::Connected
             || !self.state.base_opts.can_pause_actions()
@@ -5809,6 +5859,7 @@ impl BarApp {
         if self.state.pending_confirm.is_none() && !self.status_needs_attention(now) {
             self.state.usage.notice(ui, &p, now);
         }
+        self.idle_notice(ui, now);
         self.planner_controls(ui);
         self.pause_controls(ui, false);
         if self.state.sign_in.is_visible() {
@@ -6503,6 +6554,7 @@ impl BarApp {
         } else {
             self.state.usage.notice(ui, &p, now);
         }
+        self.idle_notice(ui, now);
 
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -7574,6 +7626,33 @@ impl BarApp {
                 *mark_debounced = true;
             }
             if timeout_resp.lost_focus() && s.dirty_since.is_some() {
+                *save_immediate = true;
+            }
+        });
+
+        ui.horizontal(|ui| {
+            row_label(ui, p, "End when idle");
+            let idle_resp = ui
+                .add_sized(
+                    Vec2::new(86.0, 24.0),
+                    TextEdit::singleline(&mut s.idle_timeout_text)
+                        .font(FontId::proportional(12.5))
+                        .hint_text(RichText::new("Off").color(p.faint)),
+                )
+                .on_hover_text(
+                    "Disconnects after this many seconds without speech, typing or Skydive \
+                     actions. Waiting and watching the screen count as idle. Leave blank to \
+                     turn it off. Applies on the next connection.",
+                );
+            ui.label(
+                RichText::new("seconds without activity")
+                    .size(12.0)
+                    .color(p.muted),
+            );
+            if idle_resp.changed() {
+                *mark_debounced = true;
+            }
+            if idle_resp.lost_focus() && s.dirty_since.is_some() {
                 *save_immediate = true;
             }
         });
@@ -10392,8 +10471,7 @@ impl eframe::App for BarApp {
         self.show_for_confirm(ctx);
         self.poll_usage(ctx);
 
-        if self.state.base_opts.idle_timeout.is_some()
-            && self.state.connection == ConnectionState::Connected
+        if self.state.connection == ConnectionState::Connected
             && ctx.input(|i| {
                 i.events.iter().any(|event| {
                     matches!(
@@ -10408,7 +10486,6 @@ impl eframe::App for BarApp {
             })
             && should_emit_bar_input(
                 self.state.connection,
-                self.state.base_opts.idle_timeout,
                 &mut self.last_bar_input,
                 Instant::now(),
             )
@@ -11423,6 +11500,7 @@ mod tests {
         state.settings.reasoning_effort = "medium".into();
         state.settings.fps = 15.0;
         state.settings.timeout_text = "120".into();
+        state.settings.idle_timeout_text = "180".into();
         state.settings.auto_connect = true;
         state.settings.overlay = false;
         state.settings.hyprland_bindings = false;
@@ -11474,6 +11552,7 @@ mod tests {
         assert_eq!(reloaded_opts.reasoning_effort(), "medium");
         assert!((reloaded_opts.fps() - 15.0).abs() < 1e-6);
         assert_eq!(reloaded_opts.timeout_secs(), Some(120.0));
+        assert_eq!(reloaded_opts.idle_timeout(), Some(180));
         assert_eq!(reloaded_opts.context(), Some("Prefer keyboard shortcuts."));
         assert!(reloaded_opts.mic());
         assert!(reloaded_opts.wake_word_enabled());
@@ -11489,6 +11568,11 @@ mod tests {
         assert!(state.settings.save_now().is_none());
         assert!(matches!(state.settings.status, SaveStatus::Error(_)));
         assert_eq!(std::fs::read_to_string(&config_path)?, before);
+        state.settings.timeout_text = "120".into();
+        for invalid in ["0", "1.5", "soon"] {
+            state.settings.idle_timeout_text = invalid.into();
+            assert!(state.settings.save_now().is_none(), "{invalid}");
+        }
 
         // Reloading restores disk contents and clears the error.
         let reloaded = state
@@ -11497,6 +11581,7 @@ mod tests {
             .expect("reload should succeed");
         assert_eq!(state.settings.status, SaveStatus::Clean);
         assert_eq!(state.settings.timeout_text, "120");
+        assert_eq!(state.settings.idle_timeout_text, "180");
         assert_eq!(reloaded.bar_theme, Some(BarTheme::Dark));
         Ok(())
     }
@@ -13737,38 +13822,27 @@ mod tests {
         let mut last = None;
 
         assert!(!should_emit_bar_input(
-            ConnectionState::Connected,
-            None,
-            &mut last,
-            t0
-        ));
-        assert!(!should_emit_bar_input(
             ConnectionState::Disconnected,
-            Some(180),
             &mut last,
             t0
         ));
         assert!(!should_emit_bar_input(
             ConnectionState::Connecting,
-            Some(180),
             &mut last,
             t0
         ));
         assert!(should_emit_bar_input(
             ConnectionState::Connected,
-            Some(180),
             &mut last,
             t0
         ));
         assert!(!should_emit_bar_input(
             ConnectionState::Connected,
-            Some(180),
             &mut last,
             t0 + Duration::from_millis(100)
         ));
         assert!(should_emit_bar_input(
             ConnectionState::Connected,
-            Some(180),
             &mut last,
             t0 + BAR_INPUT_THROTTLE
         ));
@@ -14373,6 +14447,51 @@ mod tests {
                 !ctx.memory(|m| m.has_focus(id)),
                 "toggle click must not steal focus onto an unfocused prompt"
             );
+        }
+    }
+
+    #[test]
+    fn idle_notice_counts_down_and_keep_going_restarts_the_timer() {
+        let text_rect = |out: &egui::FullOutput, wanted: &str| {
+            out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.job.text == wanted => {
+                    Some(t.galley.rect.translate(t.pos.to_vec2()))
+                }
+                _ => None,
+            })
+        };
+        let now = Instant::now();
+        for expanded in [false, true] {
+            let ctx = egui::Context::default();
+            let opts = Options::parse_from(["freefall", "--bar", "--idle-timeout", "60"]);
+            let (mut app, mut actions) = test_bar_app(&ctx, opts);
+            configure_visuals(&ctx, &app.palette);
+            app.state.expanded = expanded;
+            app.state
+                .apply_event(SessionEvent::State(ConnectionState::Connected));
+            app.state.apply_event(SessionEvent::IdleEnding(Some(
+                now + Duration::from_secs(12),
+            )));
+            run_bar_frame(&ctx, &mut app, now, 0.0, vec![]);
+            let out = run_bar_frame(&ctx, &mut app, now, 0.05, vec![]);
+            assert!(text_rect(&out, "No activity. Ending in 12s").is_some());
+            let pos = text_rect(&out, "Keep going").unwrap().center();
+            while actions.try_recv().is_ok() {}
+            for (time, pressed) in [(0.1, true), (0.15, false)] {
+                let events = vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ];
+                run_bar_frame(&ctx, &mut app, now, time, events);
+            }
+            assert_eq!(actions.try_recv().ok(), Some(BarAction::BarInput));
+            let out = run_bar_frame(&ctx, &mut app, now, 0.2, vec![]);
+            assert!(text_rect(&out, "Keep going").is_none());
         }
     }
 

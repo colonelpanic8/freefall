@@ -457,9 +457,9 @@ pub struct Options {
     /// Session limit in seconds. Defaults to 35, unlimited with --ui.
     #[arg(long, value_name = "SECONDS")]
     timeout: Option<f64>,
-    /// Disconnect after this many seconds of inactivity in --bar. Disabled by default.
+    /// Disconnect after this many seconds of inactivity in --bar (defaults to config.toml or off).
     #[arg(long, requires = "bar", value_name = "SECONDS", value_parser = clap::value_parser!(u32).range(1..))]
-    pub(crate) idle_timeout: Option<u32>,
+    idle_timeout: Option<u32>,
     /// Loopback port for the browser peer. Zero selects an available port.
     #[arg(long, default_value_t = 0)]
     pub port: u16,
@@ -931,6 +931,13 @@ impl Options {
         self.timeout.or(self.loaded_config.timeout)
     }
 
+    /// Seconds of inactivity before the bar disconnects. Other modes ignore the saved value.
+    pub(crate) fn idle_timeout(&self) -> Option<u32> {
+        self.idle_timeout
+            .or(self.loaded_config.idle_timeout)
+            .filter(|_| self.bar)
+    }
+
     pub fn context(&self) -> Option<&str> {
         self.context
             .as_deref()
@@ -984,6 +991,7 @@ impl Options {
             (self.reasoning_effort.is_some(), "--reasoning-effort"),
             (self.fps.is_some(), "--fps"),
             (self.timeout.is_some(), "--timeout"),
+            (self.idle_timeout.is_some(), "--idle-timeout"),
             (self.context.is_some(), "--context"),
             (self.planner, "--planner"),
             (self.no_planner, "--no-planner"),
@@ -1972,7 +1980,7 @@ mod tests {
     fn idle_timeout_is_opt_in_and_independent_of_the_session_limit() {
         assert!(
             Options::parse_from(["freefall", "--bar"])
-                .idle_timeout
+                .idle_timeout()
                 .is_none()
         );
         assert!(Options::try_parse_from(["freefall", "--idle-timeout", "180"]).is_err());
@@ -1985,8 +1993,22 @@ mod tests {
             "--timeout",
             "600",
         ]);
-        assert_eq!(opts.idle_timeout, Some(180));
+        assert_eq!(opts.idle_timeout(), Some(180));
         assert_eq!(opts.limit(), Some(Duration::from_secs(600)));
+
+        let saved = ConfigFile {
+            idle_timeout: Some(300),
+            ..Default::default()
+        };
+        for (args, expected) in [
+            (&["freefall", "--bar"][..], Some(300)),
+            (&["freefall", "--bar", "--idle-timeout", "60"], Some(60)),
+            (&["freefall", "--ui"], None),
+        ] {
+            let mut opts = Options::parse_from(args);
+            opts.apply_config(&saved);
+            assert_eq!(opts.idle_timeout(), expected, "{args:?}");
+        }
     }
 
     #[test]
@@ -2438,6 +2460,7 @@ argv = ["uname", "-sm"]
             reasoning_effort: Some("low".into()),
             fps: Some(24.0),
             timeout: Some(180.0),
+            idle_timeout: None,
             context: Some("permanent context".into()),
             planner: Some(PlannerConfig {
                 enabled: true,

@@ -135,7 +135,7 @@ async fn handshake(
     ice: &Arc<Mutex<IceTracker>>,
 ) -> Result<()> {
     let mut config = json!({"mic":opts.mic(),"play":opts.play_audio(),"input":opts.audio_input,"output":opts.audio_output});
-    if opts.idle_timeout.is_some() {
+    if opts.idle_timeout().is_some() {
         config["report_voice"] = json!(true);
     }
     if opts.system_audio() {
